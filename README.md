@@ -18,6 +18,7 @@ On Windows? There's a beta: see [Windows](#windows-beta) below.
 - **Drag files** onto it to put them in
 - **Drag or throw** it around
 - **Scroll** or use the **arrow keys** to turn it
+- **Shift-scroll** to tilt it. Press **0** with the bag focused to reset the view. The Birkin also returns to its usual angle after six seconds of inactivity.
 - **Pinch** or ⌥-scroll to resize
 - **Double-click** or **right-click** for colours, leathers, hardware and settings
 - **Double-click a colour** to tune its hue and intensity

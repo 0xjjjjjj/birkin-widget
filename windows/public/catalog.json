@@ -173,11 +173,11 @@
     {
       "family" : "Birkin",
       "id" : "birkin25",
-      "model" : "birkin",
+      "model" : "birkin25",
       "modelScale" : [
-        0.969,
-        1.057,
-        0.945
+        1,
+        1,
+        1
       ],
       "name" : "Birkin 25",
       "screenScale" : 0.85999999999999999
@@ -185,7 +185,7 @@
     {
       "family" : "Birkin",
       "id" : "birkin30",
-      "model" : "birkin",
+      "model" : "birkin30",
       "modelScale" : [
         1,
         1,
@@ -197,11 +197,11 @@
     {
       "family" : "Birkin",
       "id" : "birkin35",
-      "model" : "birkin",
+      "model" : "birkin35",
       "modelScale" : [
-        1.042,
-        1.015,
-        1.004
+        1,
+        1,
+        1
       ],
       "name" : "Birkin 35",
       "screenScale" : 1.1200000000000001
@@ -209,11 +209,11 @@
     {
       "family" : "Birkin",
       "id" : "birkin40",
-      "model" : "birkin",
+      "model" : "birkin40",
       "modelScale" : [
-        1.067,
-        1.091,
-        1.05
+        1,
+        1,
+        1
       ],
       "name" : "Birkin 40",
       "screenScale" : 1.25

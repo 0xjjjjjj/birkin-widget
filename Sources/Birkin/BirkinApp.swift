@@ -34,6 +34,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CharmMeshes.prewarm(first: model.charm)
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let pending = controllers.values.map(\.model).filter(\.isAdding)
+        guard !pending.isEmpty else { return .terminateNow }
+        Task {
+            for bag in pending { await bag.finishDrops() }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     private func open(_ bag: BagModel, beside: NSRect? = nil) {
         let controller = BagController(model: bag, beside: beside)
         controllers[ObjectIdentifier(bag)] = (bag, controller)
@@ -52,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Puts a duplicate away, first returning anything inside to where it came from.
     private func putAway(_ bag: BagModel) {
-        guard !bag.isPrimary, let id = bag.id, let entry = controllers[ObjectIdentifier(bag)] else { return }
+        guard !bag.isAdding, !bag.isPrimary, let id = bag.id, let entry = controllers[ObjectIdentifier(bag)] else { return }
         if !bag.items.isEmpty {
             let alert = NSAlert()
             alert.messageText = "Put this bag away?"

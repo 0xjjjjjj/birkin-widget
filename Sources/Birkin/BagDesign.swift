@@ -135,7 +135,6 @@ struct BagPose {
 /// A bag other than the Birkin. `BagRig` gives it the studio (lights,
 /// camera, dust bag, contact shadow, materials) and it builds and poses
 /// its own geometry.
-@MainActor
 protocol BagDesign: AnyObject {
     /// From the bottom of the bag to where it hangs from (top of the handle
     /// or chain), in units. The Birkin's is 1.27. Keep it under ~1.4.
@@ -153,7 +152,6 @@ protocol BagDesign: AnyObject {
     func pose(_ pose: BagPose)
 }
 
-@MainActor
 enum BagDesigns {
     static func make(_ style: BagStyle) -> BagDesign? {
         switch style {

@@ -15,7 +15,6 @@ import simd
 /// moves (the drawstring loosening, the pouch slipping down off the bag and
 /// settling, the loose cloth lagging the bag's swing) and written straight
 /// into reused GPU buffers.
-@MainActor
 final class DustBag {
     let node = SCNNode()
     private let cloth = SCNNode()
@@ -129,7 +128,7 @@ final class DustBag {
         // Cotton twill: oat, fully matte, a fine clean weave, and a soft
         // nap that catches light only at grazing angles.
         fabric.lightingModel = .physicallyBased
-        fabric.diffuse.contents = Self.unbleached()
+        fabric.diffuse.contents = Self.unbleached
         // Flecks and slubs at real size: one tile is 24 cm, so big panels
         // don't show it repeating.
         fabric.diffuse.contentsTransform = SCNMatrix4MakeScale(30 / 24, 30 / 24, 1)
@@ -184,7 +183,7 @@ final class DustBag {
             : NSColor(srgbRed: 0.93, green: 0.93, blue: 0.94, alpha: 1)
         cordMaterial.roughness.contents = NSNumber(value: 0.9)
         cordMaterial.metalness.contents = NSNumber(value: 0)
-        cordMaterial.normal.contents = Self.fibres()
+        cordMaterial.normal.contents = Self.fibres
         cordMaterial.normal.intensity = 0.8
         cordMaterial.normal.wrapS = .repeat
         cordMaterial.normal.wrapT = .repeat
@@ -195,18 +194,17 @@ final class DustBag {
         // fades out to both sides.
         shadowMaterial.lightingModel = .constant
         shadowMaterial.diffuse.contents = NSColor(srgbRed: 0.2, green: 0.16, blue: 0.12, alpha: 1)
-        shadowMaterial.transparent.contents = Self.softStripe()
+        shadowMaterial.transparent.contents = Self.softStripe
         shadowMaterial.transparencyMode = .aOne
         shadowMaterial.blendMode = .alpha
         shadowMaterial.writesToDepthBuffer = false
         shadowMaterial.isDoubleSided = true
     }
 
-    private static var stripeCache: CGImage?
-
     /// A horizontal alpha ramp: clear at both edges, densest in the middle.
-    private static func softStripe() -> CGImage? {
-        if let stripeCache { return stripeCache }
+    private static let softStripe = makeSoftStripe()
+
+    private static func makeSoftStripe() -> CGImage? {
         let w = 64, h = 4
         var px = [UInt8](repeating: 0, count: w * h * 4)
         for x in 0..<w {
@@ -219,16 +217,14 @@ final class DustBag {
         let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
                             space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-        stripeCache = image
         return image
     }
 
-    private static var fibresCache: CGImage?
-
     /// Tangent-space normals for fibres lying diagonally across a ply.
     /// Tiled per cord: u goes twice round, v along one circumference.
-    private static func fibres() -> CGImage? {
-        if let fibresCache { return fibresCache }
+    private static let fibres = makeFibres()
+
+    private static func makeFibres() -> CGImage? {
         let size = 128
         var px = [UInt8](repeating: 255, count: size * size * 4)
         for y in 0..<size {
@@ -251,17 +247,15 @@ final class DustBag {
         let image = CGImage(width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: size * 4,
                             space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-        fibresCache = image
         return image
     }
-
-    private static var unbleachedCache: CGImage?
 
     /// Unbleached cotton: oat ground, faint cloudy variation, slubs (thicker
     /// stretches of yarn) running along the weft, and the dark specks of
     /// seed husk natural cotton keeps.
-    private static func unbleached() -> CGImage? {
-        if let unbleachedCache { return unbleachedCache }
+    private static let unbleached = makeUnbleached()
+
+    private static func makeUnbleached() -> CGImage? {
         let size = 512
         var seed: UInt64 = 0xC0770
         func random() -> Float {
@@ -334,7 +328,6 @@ final class DustBag {
         let image = CGImage(width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: size * 4,
                             space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                             provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-        unbleachedCache = image
         return image
     }
 
@@ -1128,7 +1121,6 @@ final class DustBag {
 /// (optionally) colours are written straight into GPU buffers that are made
 /// once and reused, in a ring of three so the GPU is never reading the set
 /// being written. Indices and texture coordinates never change.
-@MainActor
 private final class DynamicMesh {
     private static let device = MTLCreateSystemDefaultDevice()
     private let count: Int

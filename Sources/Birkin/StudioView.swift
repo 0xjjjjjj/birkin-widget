@@ -12,6 +12,7 @@ struct StudioView: View {
     @State private var showMore: Bool
     /// Double-click a colour to tune its hue and intensity.
     @State private var adjusting: Bool
+    @State private var lastSwatch: (id: Leather.ID, time: TimeInterval)?
 
     init(model: BagModel, floating: Bool = true, expanded: Bool = false, adjusting: Bool = false) {
         self.model = model
@@ -75,7 +76,7 @@ struct StudioView: View {
                             .background(Capsule().fill(.white.opacity(on ? 0.5 : 0)))
                             .overlay(Capsule().strokeBorder(.white.opacity(on ? 0.6 : 0), lineWidth: 0.5))
                             .contentShape(Capsule())
-                            .onTapGesture { select { model.style = size } }
+                            .onTapGesture { if !on { select { model.style = size } } }
                             .help(size.name)
                     }
                 }
@@ -107,13 +108,19 @@ struct StudioView: View {
                     Enamel(selected: leather == model.leather) {
                         Circle().fill(Color(nsColor: leather == model.leather ? model.bagColor : leather.color))
                     }
-                    .onTapGesture { select { model.leather = leather } }
-                    .simultaneousGesture(TapGesture(count: 2).onEnded {
-                        select {
-                            model.leather = leather
-                            adjusting.toggle()
+                    .onTapGesture {
+                        // Apply the first tap immediately. Only a second tap
+                        // on the same swatch opens or closes the tuner.
+                        let now = ProcessInfo.processInfo.systemUptime
+                        if let lastSwatch, lastSwatch.id == leather.id, model.leather == leather,
+                           now - lastSwatch.time <= NSEvent.doubleClickInterval {
+                            self.lastSwatch = nil
+                            select { withAnimation(.easeOut(duration: 0.15)) { adjusting.toggle() } }
+                        } else {
+                            lastSwatch = (leather.id, now)
+                            if model.leather != leather { select { model.leather = leather } }
                         }
-                    })
+                    }
                     .help(leather.name)
                 }
             }
@@ -131,7 +138,7 @@ struct StudioView: View {
                 Enamel(selected: texture == model.texture) {
                     LeatherSwatch(texture: texture, color: model.bagColor)
                 }
-                .onTapGesture { select { model.texture = texture } }
+                .onTapGesture { if model.texture != texture { select { model.texture = texture } } }
                 .help("\(texture.name) — \(texture.subtitle)")
             }
         }
@@ -220,11 +227,12 @@ struct StudioView: View {
             HStack(spacing: 12) {
                 GlassIconButton(symbol: "location.fill", label: "Bring here") { model.onBringHere?() }
                 GlassIconButton(symbol: "tray.and.arrow.up.fill", label: "Empty bag") { model.takeOutAll() }
-                    .disabled(model.items.isEmpty)
+                    .disabled(model.items.isEmpty || model.isAdding)
                 GlassIconButton(symbol: "bag.badge.plus", label: "Duplicate") { model.onDuplicate?() }
                 Spacer()
                 if !model.isPrimary {
                     GlassIconButton(symbol: "bag.badge.minus", label: "Put away") { model.onPutAway?() }
+                        .disabled(model.isAdding)
                 }
                 GlassIconButton(symbol: "power", label: "Quit") { NSApp.terminate(nil) }
             }
@@ -249,7 +257,9 @@ struct StudioView: View {
 
     private func select(_ change: () -> Void) {
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { change() }
+        // Only the selection ring needs a spring. Animating the whole
+        // panel also redraws every tinted swatch and glass background.
+        change()
     }
 }
 
@@ -443,7 +453,7 @@ private struct Enamel<Fill: View>: View {
         .frame(width: 34, height: 34)
         .scaleEffect(selected ? 1.04 : (hovering ? 1.06 : 1))
         .offset(y: selected ? -1 : 0)
-        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: selected)
+        .animation(.spring(response: 0.18, dampingFraction: 0.85), value: selected)
         .animation(.spring(response: 0.25, dampingFraction: 0.7), value: hovering)
         .onHover { hovering = $0 }
         .contentShape(Circle())
@@ -592,8 +602,11 @@ final class StudioPanelController {
     private var panel: StudioPanel?
     private var monitors: [Any] = []
 
-    init(model: BagModel) {
+    private var onFirstOpen: (() -> Void)?
+
+    init(model: BagModel, onFirstOpen: @escaping () -> Void) {
         self.model = model
+        self.onFirstOpen = onFirstOpen
     }
 
     var isOpen: Bool { panel?.isVisible == true }
@@ -661,6 +674,8 @@ final class StudioPanelController {
             layer.add(pop, forKey: "pop")
         }
         installDismissMonitors()
+        onFirstOpen?()
+        onFirstOpen = nil
     }
 
     func close() {

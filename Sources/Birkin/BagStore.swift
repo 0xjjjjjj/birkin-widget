@@ -56,8 +56,21 @@ final class BagStore {
         folder.appendingPathComponent(item.storedName)
     }
 
-    /// Adds files to the bag. Returns what went in and any failures.
-    func add(_ urls: [URL], copy: Bool) -> (added: [BagItem], errors: [Error]) {
+    /// The model serializes drops and keeps take-out disabled until the
+    /// manifest is committed. Only immutable inputs go to the worker.
+    func add(_ urls: [URL], copy: Bool) async -> (added: [BagItem], errors: [Error]) {
+        let result = await Task.detached(priority: .userInitiated) { [folder, support, manifestURL, items] in
+            let result = Self.transfer(urls, copy: copy, folder: folder, support: support)
+            if !result.added.isEmpty { Self.save(items + result.added, to: manifestURL) }
+            return result
+        }.value
+        items.append(contentsOf: result.added)
+        return result
+    }
+
+    private nonisolated static func transfer(_ urls: [URL], copy: Bool, folder: URL, support: URL)
+        -> (added: [BagItem], errors: [Error]) {
+        let fm = FileManager.default
         var added: [BagItem] = []
         var errors: [Error] = []
         let bagPath = support.resolvingSymlinksInPath().path
@@ -81,13 +94,11 @@ final class BagStore {
                     originalPath: source.path,
                     addedAt: Date()
                 )
-                items.append(item)
                 added.append(item)
             } catch {
                 errors.append(error)
             }
         }
-        save()
         return (added, errors)
     }
 
@@ -100,7 +111,7 @@ final class BagStore {
         if !fm.fileExists(atPath: parent.path, isDirectory: &isDir) || !isDir.boolValue {
             parent = fm.urls(for: .desktopDirectory, in: .userDomainMask)[0]
         }
-        let dest = uniqueURL(in: parent, name: original.lastPathComponent)
+        let dest = Self.uniqueURL(in: parent, name: original.lastPathComponent)
         if fm.fileExists(atPath: stored.path) {
             try fm.moveItem(at: stored, to: dest)
         }
@@ -129,7 +140,9 @@ final class BagStore {
         }
     }
 
-    private func save() {
+    private func save() { Self.save(items, to: manifestURL) }
+
+    private nonisolated static func save(_ items: [BagItem], to manifestURL: URL) {
         guard let data = try? JSONEncoder().encode(items) else { return }
         try? data.write(to: manifestURL, options: .atomic)
     }
@@ -153,7 +166,8 @@ final class BagStore {
         save()
     }
 
-    private func uniqueURL(in dir: URL, name: String) -> URL {
+    private nonisolated static func uniqueURL(in dir: URL, name: String) -> URL {
+        let fm = FileManager.default
         var candidate = dir.appendingPathComponent(name)
         let base = (name as NSString).deletingPathExtension
         let ext = (name as NSString).pathExtension

@@ -27,7 +27,7 @@ export class BagScene {
   readonly camera: THREE.PerspectiveCamera;
   /** Where the bag hangs from (top of the handles). */
   readonly pivot = new THREE.Group();
-  /** Per-size scale (Birkin 25…40 are the 30 scaled about the handles). */
+  /** Scale about the handles for models shared by several sizes. */
   private readonly sized = new THREE.Group();
   /** Squashes and grows about the bottom of the bag. */
   readonly body = new THREE.Group();
@@ -192,6 +192,7 @@ export class BagScene {
     }
     const material = new THREE.MeshPhysicalMaterial({
       color: source.color,
+      vertexColors: source.vertexColors,
       metalness: source.metalness,
       roughness: source.roughness,
       side: source.side,

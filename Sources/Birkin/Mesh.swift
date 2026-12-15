@@ -369,8 +369,46 @@ enum Mesh {
         }
     }
 
+    /// Triangle list from any element (strips and polygons included).
+    static func triangles(_ e: SCNGeometryElement) -> [UInt32] {
+        let size = e.bytesPerIndex
+        let indices: [UInt32] = e.data.withUnsafeBytes { raw in
+            (0..<(raw.count / size)).map { i in
+                switch size {
+                case 1: UInt32(raw.load(fromByteOffset: i, as: UInt8.self))
+                case 2: UInt32(raw.loadUnaligned(fromByteOffset: i * 2, as: UInt16.self))
+                default: raw.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self)
+                }
+            }
+        }
+        switch e.primitiveType {
+        case .triangles:
+            return Array(indices.prefix(e.primitiveCount * 3))
+        case .triangleStrip:
+            var out: [UInt32] = []
+            for i in 0..<max(0, indices.count - 2) {
+                let (a, b, c) = (indices[i], indices[i + 1], indices[i + 2])
+                if a == b || b == c || a == c { continue }
+                out += i % 2 == 0 ? [a, b, c] : [b, a, c]
+            }
+            return out
+        case .polygon:
+            // Vertex counts first, then each polygon's indices.
+            let counts = indices.prefix(e.primitiveCount).map(Int.init)
+            var cursor = e.primitiveCount, out: [UInt32] = []
+            for n in counts {
+                guard cursor + n <= indices.count else { break }
+                for k in 1..<max(1, n - 1) { out += [indices[cursor], indices[cursor + k], indices[cursor + k + 1]] }
+                cursor += n
+            }
+            return out
+        default:
+            return []
+        }
+    }
+
     static func geometry(_ pos: [SIMD3<Float>], _ nrm: [SIMD3<Float>], _ uv: [SIMD2<Float>],
-                         _ elements: [[UInt32]]) -> SCNGeometry {
+                         _ elements: [[UInt32]], colors: [SIMD4<Float>] = []) -> SCNGeometry {
         let stride3 = MemoryLayout<SIMD3<Float>>.stride
         let stride2 = MemoryLayout<SIMD2<Float>>.stride
         let vertices = SCNGeometrySource(
@@ -386,7 +424,15 @@ enum Mesh {
             usesFloatComponents: true, componentsPerVector: 2, bytesPerComponent: 4,
             dataOffset: 0, dataStride: stride2)
         let els = elements.map { SCNGeometryElement(indices: $0, primitiveType: .triangles) }
-        return SCNGeometry(sources: [vertices, normals, texcoords], elements: els)
+        var sources = [vertices, normals, texcoords]
+        if !colors.isEmpty {
+            precondition(colors.count == pos.count)
+            sources.append(SCNGeometrySource(
+                data: colors.withUnsafeBytes { Data($0) }, semantic: .color, vectorCount: colors.count,
+                usesFloatComponents: true, componentsPerVector: 4, bytesPerComponent: 4,
+                dataOffset: 0, dataStride: MemoryLayout<SIMD4<Float>>.stride))
+        }
+        return SCNGeometry(sources: sources, elements: els)
     }
 }
 
@@ -397,16 +443,16 @@ struct RawMesh {
     var nrm: [SIMD3<Float>]
     var uv: [SIMD2<Float>]
     var elements: [[UInt32]]
+    var colors: [SIMD4<Float>] = []
 
     func geometry() -> SCNGeometry {
-        Mesh.geometry(pos, nrm, uv, elements)
+        Mesh.geometry(pos, nrm, uv, elements, colors: colors)
     }
 }
 
 /// Blends between two meshes with the same topology (closed and open bag).
 /// Done on the CPU, and only when the weight changes, which is just while the
 /// bag opens or closes.
-@MainActor
 final class BlendedMesh {
     private let a: RawMesh
     private let b: RawMesh
@@ -476,7 +522,6 @@ final class BlendedMesh {
 /// Like `BlendedMesh`, but blended on the GPU by SceneKit's morpher: each
 /// target is an offset from the base, added with its weight, so setting the
 /// weights costs nothing on the main thread. Weights may be any value.
-@MainActor
 final class MorphedMesh {
     let node: SCNNode
     private let morpher = SCNMorpher()

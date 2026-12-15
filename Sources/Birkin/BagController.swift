@@ -84,7 +84,11 @@ final class BagController: NSObject {
     private let sceneView: BagSceneView
     private let pill = PillState()
     private let pillView: PassthroughHostingView<CountPill>
-    private lazy var studio = StudioPanelController(model: model)
+    private lazy var studio = StudioPanelController(model: model) { [weak self] in
+        // Copies only need the other scenes if their picker is opened.
+        guard let self, !self.model.isPrimary else { return }
+        self.prepareNextStyle()
+    }
 
     private var physics = BagPhysics()
     private var link: FrameClock?
@@ -116,7 +120,8 @@ final class BagController: NSObject {
     private struct Falling {
         let node: SCNNode
         let start: SIMD3<Float>
-        let phase: Float
+        let spread: Float
+        let duration: Double
         let delay: Double
         var elapsed: Double = 0
     }
@@ -127,7 +132,23 @@ final class BagController: NSObject {
     private static let baseSize = CGSize(width: 500, height: 480)
     /// A new duplicate appears beside this frame instead of mid-screen.
     private var placeBeside: NSRect?
-    var frame: NSRect { panel.frame }
+
+    // Resizing SceneKit's drawing surface during a style switch can stall
+    // presentation for a second. Only zooming needs to resize the window.
+    private static func panelSize(for scale: Double) -> CGSize {
+        let s = scale * BagStyle.birkin40.screenScale
+        return CGSize(width: baseSize.width * s, height: baseSize.height * s)
+    }
+
+    // Preserve each bag's original interaction and bounce bounds inside
+    // the shared viewport, including when the window is partly offscreen.
+    private var bagRect = NSRect.zero
+    var frame: NSRect { panel.convertToScreen(bagRect) }
+
+    private var panelOrigin: CGPoint {
+        CGPoint(x: physics.origin.x - bagRect.minX, y: physics.origin.y - bagRect.minY)
+    }
+
     private var closed = false
     private let frameLog = FrameLog.make()
     private var lastBusy = false
@@ -136,7 +157,7 @@ final class BagController: NSObject {
         self.model = model
         placeBeside = beside
         rig = BagRig(style: model.style, texture: model.texture)
-        let size = Self.baseSize
+        let size = Self.panelSize(for: model.scale)
         panel = BagPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -145,10 +166,29 @@ final class BagController: NSObject {
         sceneView = BagSceneView(frame: NSRect(origin: .zero, size: size))
         pillView = PassthroughHostingView(rootView: CountPill(state: pill))
         super.init()
+        // Give SceneKit the finished materials on its first frame. Changing
+        // them during the first draw can block input on shader compilation.
+        applyFinish(animated: false)
         configurePanel()
         configureSceneView()
+        // SceneKit's prepare() skips the translucent pass until an icon
+        // actually draws. Draw a clear texel inside the bag at startup.
+        if let pixel = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                 space: CGColorSpaceCreateDeviceRGB(),
+                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage() {
+            let preview = rig.makeIcon(pixel)
+            preview.simdPosition = [0, rig.mouthY, 0]
+            preview.opacity = 0.9
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { preview.removeFromParentNode() }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.warmUp() }
         bindModel()
+        appliedOnce = true
+        if model.isPrimary {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self] in
+                self?.prepareNextStyle()
+            }
+        }
         startPointerTracking()
         model.onBringHere = { [weak self] in self?.bringHere() }
     }
@@ -205,7 +245,7 @@ final class BagController: NSObject {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.5) { [weak self] in
                 guard let self else { return }
-                self.studio.open(near: self.panel.frame, expanded: true)
+                self.studio.open(near: self.frame, expanded: true)
             }
             for leather in Leather.all.prefix(8) { step("colour \(leather.id)") { $0.leather = leather }; at += 0.4 }
             for i in 0..<120 { step(i == 0 ? "tint drag" : nil) { $0.tint = Tint(hue: Double(i) / 400, intensity: 1) }; at += 1.0 / 60 }
@@ -325,9 +365,9 @@ final class BagController: NSObject {
         // A colour change also loads that colour's tint: two updates in one
         // click. Coalesce them into a single apply on the next run loop turn,
         // reading the model's settled values, so there's no wrong-colour frame.
-        Publishers.Merge5(model.$leather.map { _ in () }, model.$texture.map { _ in () },
-                          model.$hardware.map { _ in () }, model.$stitching.map { _ in () },
-                          model.$tint.map { _ in () })
+        Publishers.Merge5(model.$leather.dropFirst().map { _ in () }, model.$texture.dropFirst().map { _ in () },
+                          model.$hardware.dropFirst().map { _ in () }, model.$stitching.dropFirst().map { _ in () },
+                          model.$tint.dropFirst().map { _ in () })
             .sink { [weak self] in self?.scheduleApply() }
             .store(in: &cancellables)
 
@@ -335,7 +375,7 @@ final class BagController: NSObject {
             .removeDuplicates()
             .sink { [weak self] scale in
                 guard let self else { return }
-                self.resize(to: scale * self.model.style.screenScale)
+                self.resize(to: scale)
             }
             .store(in: &cancellables)
 
@@ -426,9 +466,9 @@ final class BagController: NSObject {
     // MARK: - Layout
 
     private func resize(to scale: Double) {
-        let s = CGFloat(scale)
+        let s = scale * rig.style.screenScale
         let newSize = CGSize(width: Self.baseSize.width * s, height: Self.baseSize.height * s)
-        let oldFrame = panel.frame
+        let oldFrame = frame
         var origin: CGPoint
         if oldFrame.width > 1, panel.isVisible {
             // Keep the bag's centre where it was.
@@ -452,16 +492,21 @@ final class BagController: NSObject {
             let vf = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
             origin = CGPoint(x: vf.midX - newSize.width / 2, y: vf.midY - newSize.height / 2)
         }
-        panel.setFrame(NSRect(origin: origin, size: newSize), display: true)
+        let size = Self.panelSize(for: scale)
+        let inset = CGPoint(x: (size.width - newSize.width) / 2, y: (size.height - newSize.height) / 2)
         physics.scale = s
         physics.origin = origin
+        bagRect = NSRect(origin: inset, size: newSize)
+        rig.setViewportScale(newSize.height / size.height)
+        let window = NSRect(origin: panelOrigin, size: size)
+        if panel.frame != window { panel.setFrame(window, display: false) }
         updateBounds()
         layoutPill()
         wake()
     }
 
     private func layoutPill() {
-        let size = panel.frame.size
+        let size = sceneView.bounds.size
         // The pill floats just above the top of the handles.
         let top = sceneView.projectPoint(SCNVector3(0, CGFloat(BagRig.pivotBase.y) + 0.16, 0))
         pillView.frame = NSRect(x: 0, y: top.y - 12, width: size.width, height: 28)
@@ -470,7 +515,7 @@ final class BagController: NSObject {
     /// The window may travel past the screen edge by its transparent margins,
     /// so it's the bag itself that bounces off the edges.
     private func updateBounds() {
-        let frame = panel.frame
+        let frame = self.frame
         let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) }
             ?? NSScreen.main ?? NSScreen.screens[0]
         let vf = screen.visibleFrame
@@ -485,10 +530,10 @@ final class BagController: NSObject {
 
     private func bringHere() {
         let mouse = NSEvent.mouseLocation
-        let size = panel.frame.size
+        let size = bagRect.size
         physics.origin = CGPoint(x: mouse.x - size.width / 2, y: mouse.y - size.height * 0.6)
         physics.velocity = .zero
-        panel.setFrameOrigin(physics.origin)
+        panel.setFrameOrigin(panelOrigin)
         updateBounds()
         physics.tap()
         panel.orderFrontRegardless()
@@ -512,7 +557,10 @@ final class BagController: NSObject {
         }
         // Drags coming from Finder don't always reach the monitors, so poll lightly too.
         pointerTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updatePointer() }
+            MainActor.assumeIsolated {
+                self?.updatePointer()
+                self?.settleViewIfIdle()
+            }
         }
         // Let macOS batch these wake-ups with others.
         pointerTimer?.tolerance = 0.03
@@ -524,13 +572,13 @@ final class BagController: NSObject {
             return
         }
         let mouse = NSEvent.mouseLocation
-        guard panel.frame.contains(mouse) else {
+        guard frame.contains(mouse) else {
             setIgnoresMouse(true)
             setPointerOver(false)
             return
         }
         let point = sceneView.convert(panel.convertPoint(fromScreen: mouse), from: nil)
-        let over = isOverBag(point)
+        let over = dropHovering ? pointerOverBag : isOverBag(point)
         // While something is being dragged from elsewhere (button held), the
         // whole area around the bag becomes a drop zone, not just the bag itself.
         let draggingIn = NSEvent.pressedMouseButtons & 1 != 0
@@ -571,19 +619,33 @@ final class BagController: NSObject {
             if pill.text != tip { pill.text = tip }
         } else {
             if !holding { tip = nil }
-            let text = dropHovering ? "Toss it in" : model.countLabel
+            let text = dropHovering ? "Toss it in" : model.isAdding ? "Adding…" : model.countLabel
             if pill.text != text { pill.text = text }
         }
-        let show = model.inDustBag || pointerOverBag || dropHovering || physics.dragging || holding
+        // Keep the space above the handles clear while the icons pass.
+        let waiting = receiving > 0 && CACurrentMediaTime() - receivedAt < 0.18
+        let show = falling.isEmpty && !waiting
+            && (model.inDustBag || pointerOverBag || dropHovering || model.isAdding || physics.dragging || holding)
         if pill.visible != show { pill.visible = show }
         if flash { wake() }
     }
 
     // MARK: - Mouse
 
-    /// ←/→ turn the bag, ↑/↓ tilt it (after clicking it).
+    // Use the existing timer so waiting for the view to settle doesn't
+    // keep SceneKit rendering while the bag is still.
+    private func settleViewIfIdle() {
+        guard physics.hasCustomView, rig.style.family == .birkin,
+              !physics.dragging, !dropping, !dropHovering,
+              CACurrentMediaTime() - lastActivityAt >= 6 else { return }
+        physics.resetView()
+        wake()
+    }
+
+    /// ←/→ turn the bag, ↑/↓ tilt it, 0 restores the usual view.
     func key(_ event: NSEvent) -> Bool {
         switch event.keyCode {
+        case 29, 82: physics.resetView()
         case 123: physics.spin(-1.4)
         case 124: physics.spin(1.4)
         case 126: physics.tilt(-0.12)
@@ -601,15 +663,15 @@ final class BagController: NSObject {
             // Double-click opens settings. Undo the first click's open/close.
             if !model.inDustBag, CACurrentMediaTime() - lastTapTime < NSEvent.doubleClickInterval {
                 heldOpen.toggle()
-                physics.flapTarget = heldOpen ? 1 : 0
+                physics.flapTarget = heldOpen || dropping ? 1 : 0
             }
-            studio.open(near: panel.frame, expanded: true)
+            studio.open(near: frame, expanded: true)
             return
         }
         let mouse = NSEvent.mouseLocation
         grabOffset = CGPoint(x: mouse.x - physics.origin.x, y: mouse.y - physics.origin.y)
         // Held off-centre, the bag hangs tilted from where you grabbed it.
-        let offCentre = Double(grabOffset.x - panel.frame.width / 2)
+        let offCentre = Double(grabOffset.x - bagRect.width / 2)
         physics.grabTilt = max(-0.5, min(0.5, -atan(offCentre / (150 * physics.scale)) * 0.8))
         mouseDownAt = mouse
         mouseDownTime = CACurrentMediaTime()
@@ -623,20 +685,54 @@ final class BagController: NSObject {
         wake()
     }
 
-    /// Swaps in a different bag: a fresh rig, painted like the last one,
-    /// arriving with a little hop.
     private var rigs: [BagStyle: BagRig] = [:]
+    private var building: Set<BagStyle> = []
+
+    /// Prepare one alternative at a time. This also runs when idle floating
+    /// is off and the display link has stopped.
+    private func prepareNextStyle() {
+        guard !closed, let style = BagStyle.allCases.first(where: {
+            $0 != rig.style && rigs[$0] == nil && !building.contains($0)
+        }) else { return }
+        buildStyle(style, prefetch: true)
+    }
+
+    private func buildStyle(_ style: BagStyle, prefetch: Bool) {
+        guard building.insert(style).inserted else { return }
+        let texture = model.texture, leather = model.leather
+        let hardware = model.hardware, stitching = model.stitching
+        Task(priority: prefetch ? .utility : .userInitiated) { [weak self] in
+            let built = await BagBuilder.shared.build(style: style, texture: texture, leather: leather,
+                                                      hardware: hardware, stitching: stitching)
+            guard let self, !self.closed else { return }
+            self.building.remove(style)
+            self.rigs[style] = built
+            // Another click may have superseded this build.
+            if self.model.style == style {
+                self.switchBag(to: style)
+            } else {
+                self.sceneView.prepare([built.scene], completionHandler: nil)
+            }
+            if prefetch {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    self?.prepareNextStyle()
+                }
+            }
+        }
+    }
 
     private func switchBag(to style: BagStyle) {
-        guard style != rig.style else { return }
+        guard !closed, model.style == style, style != rig.style else { return }
+        guard let next = rigs.removeValue(forKey: style) else {
+            buildStyle(style, prefetch: false)
+            return
+        }
         for f in falling { f.node.removeFromParentNode() }
         falling.removeAll()
+        closeFlapAt = nil
+        physics.flapTarget = heldOpen || dropHovering || receiving > 0 ? 1 : 0
         // Bags already built stay ready, so switching back is instant.
         rigs[rig.style] = rig
-        let buildStart = CACurrentMediaTime()
-        let cached = rigs[style] != nil
-        let next = rigs[style] ?? BagRig(style: style, texture: model.texture)
-        frameLog?.measure(cached ? "switch \(style.rawValue) (cached)" : "switch \(style.rawValue) build", since: buildStart)
         let applyStart = CACurrentMediaTime()
         next.apply(leather: model.leather, tint: model.tint, texture: model.texture,
                    hardware: model.hardware, stitching: model.stitching)
@@ -645,7 +741,7 @@ final class BagController: NSObject {
         rig = next
         sceneView.scene = next.scene
         sceneView.pointOfView = next.camera
-        resize(to: model.scale * style.screenScale)
+        resize(to: model.scale)
         physics.jiggle(0.6)
         physics.hop.v += 1.2
         lastAppliedAt = CACurrentMediaTime()
@@ -663,21 +759,21 @@ final class BagController: NSObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.applyPending = false
-            let first = !self.appliedOnce
-            self.appliedOnce = true
-            // A new swatch, leather or metal fades in with a little hop; the
-            // tint sliders follow the finger instantly and keep the bag still.
-            let key = "\(self.model.leather.id)|\(self.model.texture)|\(self.model.hardware)|\(self.model.stitching)"
-            let picked = key != self.lastAppliedKey
-            self.lastAppliedKey = key
-            self.lastAppliedAt = CACurrentMediaTime()
-            let start = CACurrentMediaTime()
-            self.rig.apply(leather: self.model.leather, tint: self.model.tint, texture: self.model.texture,
-                           hardware: self.model.hardware, stitching: self.model.stitching, animated: picked && !first)
-            self.frameLog?.measure("look", since: start)
-            if picked && !first { self.physics.jiggle(0.25) }
+            self.applyFinish(animated: true)
             self.wake()
         }
+    }
+
+    private func applyFinish(animated: Bool) {
+        // Tint sliders follow the finger without a hop.
+        let key = "\(model.leather.id)|\(model.texture)|\(model.hardware)|\(model.stitching)"
+        let picked = animated && key != lastAppliedKey
+        lastAppliedKey = key
+        lastAppliedAt = CACurrentMediaTime()
+        rig.apply(leather: model.leather, tint: model.tint, texture: model.texture,
+                  hardware: model.hardware, stitching: model.stitching, animated: picked)
+        frameLog?.measure("look", since: lastAppliedAt)
+        if picked { physics.jiggle(0.25) }
     }
 
     private var dragSamples: [(TimeInterval, CGPoint)] = []
@@ -714,7 +810,7 @@ final class BagController: NSObject {
             } else {
                 // Click opens the bag with the full sequence; click again closes it.
                 heldOpen.toggle()
-                physics.flapTarget = heldOpen ? 1 : 0
+                physics.flapTarget = heldOpen || dropping ? 1 : 0
                 physics.jiggle(0.4)
                 lastTapTime = CACurrentMediaTime()
             }
@@ -739,7 +835,7 @@ final class BagController: NSObject {
             return
         }
         // Scrolling turns the bag (either direction, so a mouse wheel works too);
-        // ⇧-scroll tilts it. It stays where you leave it.
+        // ⇧-scroll tilts it.
         let precise = event.hasPreciseScrollingDeltas
         let dx = precise ? event.scrollingDeltaX * 0.012 : event.scrollingDeltaX * 0.15
         let dy = precise ? event.scrollingDeltaY * 0.012 : event.scrollingDeltaY * 0.15
@@ -752,16 +848,23 @@ final class BagController: NSObject {
     }
 
     func toggleStudio() {
-        studio.toggle(near: panel.frame)
+        studio.toggle(near: frame)
     }
 
     // MARK: - Drag & drop
 
+    private var dragSequence: Int?
+    private var draggedURLs: [URL] = []
+
     private func fileURLs(_ info: NSDraggingInfo) -> [URL] {
-        info.draggingPasteboard.readObjects(
-            forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL] ?? []
+        // Finder sends many updates per second for the same pasteboard.
+        if dragSequence != info.draggingSequenceNumber {
+            dragSequence = info.draggingSequenceNumber
+            draggedURLs = info.draggingPasteboard.readObjects(
+                forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
+            ) as? [URL] ?? []
+        }
+        return draggedURLs
     }
 
     private func operation(for info: NSDraggingInfo) -> NSDragOperation {
@@ -773,23 +876,30 @@ final class BagController: NSObject {
 
     func dropUpdated(_ info: NSDraggingInfo) -> NSDragOperation {
         let point = sceneView.convert(info.draggingLocation, from: nil)
-        guard !model.inDustBag, sceneView.bounds.contains(point), !fileURLs(info).isEmpty else {
+        let op = operation(for: info)
+        guard !model.inDustBag, !op.isEmpty, bagRect.contains(point), !fileURLs(info).isEmpty else {
             setDropHovering(false)
             return []
         }
         setDropHovering(true)
-        return operation(for: info)
+        return op
     }
 
     func dropExited() {
+        dragSequence = nil
+        draggedURLs.removeAll()
         setDropHovering(false)
     }
+
+    private var receiving = 0
+    private var receivedAt: CFTimeInterval = 0
+    private var dropping: Bool { receiving > 0 || !falling.isEmpty || closeFlapAt != nil }
 
     private func setDropHovering(_ on: Bool) {
         guard on != dropHovering else { return }
         dropHovering = on
         physics.hovering = on || pointerOverBag
-        if falling.isEmpty { physics.flapTarget = on || heldOpen ? 1 : 0 }
+        if !dropping { physics.flapTarget = on || heldOpen ? 1 : 0 }
         if on { physics.lock.velocity += 1.2 }
         refreshPill()
         wake()
@@ -797,83 +907,105 @@ final class BagController: NSObject {
 
     func performDrop(_ info: NSDraggingInfo) -> Bool {
         let urls = fileURLs(info)
-        guard !urls.isEmpty else { return false }
-        let copy = operation(for: info) == .copy
-        let point = sceneView.convert(info.draggingLocation, from: nil)
-        dropHovering = false
-        let added = model.add(urls, copy: copy)
-        guard !added.isEmpty else {
-            physics.flapTarget = heldOpen ? 1 : 0
-            refreshPill()
-            wake()
-            return false
-        }
-        throwIn(added, from: point)
+        let op = operation(for: info)
+        defer { dropExited() }
+        guard !model.inDustBag, !urls.isEmpty, !op.isEmpty else { return false }
+        receive(urls, copy: op == .copy, from: sceneView.convert(info.draggingLocation, from: nil))
         return true
+    }
+
+    private func receive(_ urls: [URL], copy: Bool, from point: CGPoint) {
+        if receiving == 0 { receivedAt = CACurrentMediaTime() }
+        receiving += 1
+        closeFlapAt = nil
+        physics.flapTarget = 1
+        wake()
+        model.add(urls, copy: copy) { [weak self] items in
+            guard let self else { return }
+            // Only successful transfers fly in. Bound the visual work for a
+            // large selection, independently of how many files were stored.
+            let paths = items.prefix(12).map { self.model.store.url(for: $0).path }
+            Task { await self.launch(paths, from: point) }
+        }
     }
 
     // MARK: - Falling files
 
-    /// Files appear stacked above the open bag and drop one after another,
-    /// straight down into the mouth, swaying a little as they fall.
-    private func throwIn(_ items: [BagItem], from viewPoint: CGPoint) {
-        physics.flapTarget = 1
-        var rng = SplitMix(UInt64(Date().timeIntervalSince1970 * 1000))
-        let shown = Array(items.prefix(12))
-        for (i, item) in shown.enumerated() {
-            let node = rig.makeIcon(model.icon(for: item))
-            let start = SIMD3<Float>(
-                (Float(rng.unit()) - 0.5) * 0.08,
-                rig.dropStartY + Float(min(i, 3)) * 0.17,
-                0.0
-            )
-            node.simdPosition = start
-            node.opacity = 0
-            // Wait for the flap to swing open, then one after another.
-            falling.append(Falling(node: node, start: start, phase: Float(rng.unit()) * 6.28,
-                                   delay: 0.38 + Double(i) * 0.14))
+    private func launch(_ paths: [String], from point: CGPoint) async {
+        defer {
+            receiving -= 1
+            if !dropping { physics.flapTarget = dropHovering || heldOpen ? 1 : 0 }
+            refreshPill()
+            wake()
         }
-        closeFlapAt = nil
-        wake()
+        guard !paths.isEmpty, !closed, !model.inDustBag else { return }
+        let destination = rig
+        // Start on the cursor ray just in front of the bag, including when
+        // the user has spun the bag around or resized the floating window.
+        let z = sceneView.projectPoint(SCNVector3(0, 0, 0.62)).z
+        let start = SIMD3<Float>(sceneView.unprojectPoint(SCNVector3(point.x, point.y, z)))
+        let duration = 0.39 + 0.18 * (1 - min(1, max(0, physics.flap.x)))
+        var next = physics.time
+        for (i, path) in paths.enumerated() {
+            // Let the first icon fly while the others are being decoded.
+            let image = await Task.detached(priority: .userInitiated) {
+                BagRig.fileIcon(at: path)
+            }.value
+            guard !closed, !model.inDustBag, destination === rig else { return }
+            guard let image else { continue }
+            let node = rig.makeIcon(image)
+            node.opacity = 0
+            let spread: Float = i == 0 ? 0 : (i.isMultiple(of: 2) ? -0.085 : 0.085)
+            next = max(next, physics.time)
+            falling.append(Falling(node: node, start: start, spread: spread, duration: duration,
+                                   delay: next - physics.time))
+            next += 0.072
+            wake()
+        }
     }
 
     private func stepFalling(_ dt: Double) {
         guard !falling.isEmpty || closeFlapAt != nil else { return }
-        let duration = 0.58
-        let bottom = rig.mouthY
-        var remaining: [Falling] = []
-        for var f in falling {
-            f.elapsed += dt
-            let t = (f.elapsed - f.delay) / duration
-            if t < 0 {
-                // Waiting its turn: hover in the stack, fading in.
-                f.node.opacity = CGFloat(min(1, max(0, (f.elapsed - 0.1) * 4)))
-                remaining.append(f)
+        let top = rig.bag.simdConvertPosition([0, rig.dropStartY, 0], to: nil)
+        let bottom = rig.bag.simdConvertPosition([0, rig.mouthY, 0], to: nil)
+        var landed = false
+        for i in falling.indices {
+            falling[i].elapsed += dt
+            let f = falling[i]
+            let t = Float((f.elapsed - f.delay) / f.duration)
+            guard t >= 0 else { continue }
+            if f.elapsed >= f.delay + f.duration {
+                f.node.removeFromParentNode()
+                landed = true
                 continue
             }
-            let u = Float(min(1, t))
-            // Falls under gravity, swaying a little as it goes.
-            let y = f.start.y + (bottom - f.start.y) * u * u
-            let sway = 0.025 * sin(f.phase + u * 9) * (1 - u)
-            f.node.simdPosition = [f.start.x * (1 - u) + sway, y, f.start.z]
-            f.node.simdEulerAngles = [0, 0, 0.1 * sin(f.phase + u * 7) * (1 - u)]
-            f.node.simdScale = SIMD3(repeating: 1 - 0.3 * u * u)
-            f.node.opacity = CGFloat(min(1, 1.6 * (1 - u)) * 0.95 + 0.05)
-            if t >= 1 {
-                f.node.removeFromParentNode()
-                physics.jiggle(0.3)
-                physics.squash.v += 0.8
-            } else {
-                remaining.append(f)
-            }
+            // A single toss. Rise from the pointer, clear the front handle
+            // and accelerate into the opening. Keep the icon facing the camera.
+            let across = smoothstep(0, 0.82, t)
+            let rise = min(1, t / 0.4)
+            let fall = max(0, (t - 0.4) / 0.6)
+            let apex = max(top.y, f.start.y + 0.035)
+            var p = f.start + (top - f.start) * across
+            p.x += f.spread * sin(.pi * t)
+            p.y = apex + (f.start.y - apex) * (1 - rise) * (1 - rise)
+            p += (bottom - SIMD3(top.x, apex, top.z)) * (fall * fall)
+            f.node.simdWorldPosition = p
+            let tilt = min(0.28, max(-0.28, f.start.x * 0.55 + f.spread * 2))
+            f.node.simdWorldOrientation = rig.camera.simdOrientation
+                * simd_quatf(angle: tilt * sin(.pi * t), axis: [0, 0, 1])
+            let scale = 0.86 + 0.24 * sin(.pi * t) - 0.38 * fall * fall
+            f.node.simdScale = SIMD3(repeating: scale)
+            f.node.opacity = CGFloat(smoothstep(0, 0.1, t) * (1 - smoothstep(0.76, 0.97, t)))
         }
-        let hadFalling = !falling.isEmpty
-        falling = remaining
-        if hadFalling && falling.isEmpty { closeFlapAt = CACurrentMediaTime() + 0.25 }
-        if let at = closeFlapAt, CACurrentMediaTime() >= at {
+        if landed {
+            falling.removeAll { $0.elapsed >= $0.delay + $0.duration }
+            let last = falling.isEmpty && receiving == 0
+            physics.catchFile(last: last)
+            if last { closeFlapAt = physics.time + 0.1 }
+        }
+        if let at = closeFlapAt, physics.time >= at {
             closeFlapAt = nil
             physics.flapTarget = dropHovering || heldOpen ? 1 : 0
-            physics.jiggle(1.1)
             refreshPill(flash: true)
         }
     }
@@ -902,9 +1034,10 @@ final class BagController: NSObject {
 
         let before = physics.origin
         if physics.dragging { updateDragVelocity(now: ProcessInfo.processInfo.systemUptime) }
+        physics.receiving = dropHovering || dropping
         physics.step(dt)
         if physics.origin != before {
-            panel.setFrameOrigin(physics.origin)
+            panel.setFrameOrigin(panelOrigin)
             if !physics.dragging { updateBounds() }
         }
         stepFalling(dt)
@@ -942,11 +1075,9 @@ final class BagController: NSObject {
             link.setRate(minimum: 20, preferred: 24)
             if sceneView.preferredFramesPerSecond != 25 { sceneView.preferredFramesPerSecond = 25 }
             saveOrigin()
-            prewarmNextBag()
         } else {
             link.isPaused = true
             saveOrigin()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in self?.prewarmNextBag() }
         }
     }
 
@@ -973,7 +1104,6 @@ final class BagController: NSObject {
         frameLog?.measure("dust", since: dustStart)
         rig.poseCharm(angle: Float(physics.charm.angle), roll: roll, dust: Float(physics.dust.x))
         rig.pose(open: Float(min(1, max(0, physics.flap.x))),
-                 dropAngle: Float(physics.drop.x),
                  lockAngle: Float(physics.lock.angle),
                  clocheAngle: Float(physics.cloche.angle),
                  roll: roll,
@@ -985,40 +1115,23 @@ final class BagController: NSObject {
                  clocheLift: Float(physics.clocheLift.x))
     }
 
-    /// Shaders and the settings panel are built while nobody's looking, so
-    /// the first click and the first double-click are instant.
+    /// The settings layout and preview nodes use the main thread. Wait for
+    /// a quiet interval, including when the bag is spinning or settling.
     private func warmUp() {
+        guard !closed else { return }
+        if dropping || dropHovering || !physics.isSettled || CACurrentMediaTime() - lastActivityAt < 1.5 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.warmUp() }
+            return
+        }
         studio.prewarm()
         // Compile shaders for this bag (dust bag included, even if it's
         // off) and every keychain on SceneKit's loader thread, so nothing
         // stalls a frame the first time it's shown.
         sceneView.prepare([rig.scene] + rig.charmPreviews(), completionHandler: nil)
-        prewarmQueue = [.birkin30, .flap, .ladyDior, .tabby, .bonnie].filter { $0 != rig.style }
-    }
-
-    /// The other bags, built one at a time while everything is at rest
-    /// (where a pause can't be seen), so switching to one never stalls.
-    private var prewarmQueue: [BagStyle] = []
-    private var prewarmAt: CFTimeInterval = 0
-
-    private func prewarmNextBag() {
-        let idle = CACurrentMediaTime() - lastActivityAt
-        let resting = (link?.isPaused ?? true) && idle > 1.5
-        let drifting = !lastBusy && floatAmount > 0 && idle > 8
-        guard !closed, !prewarmQueue.isEmpty, resting || drifting, falling.isEmpty,
-              CACurrentMediaTime() > prewarmAt else { return }
-        let style = prewarmQueue.removeFirst()
-        prewarmAt = CACurrentMediaTime() + 2
-        guard rigs[style] == nil, style != rig.style else { prewarmAt = 0; return prewarmNextBag() }
-        let start = CACurrentMediaTime()
-        let built = BagRig(style: style, texture: model.texture)
-        rigs[style] = built
-        sceneView.prepare([built.scene], completionHandler: nil)
-        frameLog?.measure("prebuilt \(style.rawValue) at rest", since: start)
     }
 
     private func saveOrigin() {
-        let size = panel.frame.size
+        let size = bagRect.size
         let value = NSStringFromPoint(CGPoint(x: physics.origin.x + size.width / 2, y: physics.origin.y + size.height / 2))
         if UserDefaults.standard.string(forKey: model.centreKey) != value {
             UserDefaults.standard.set(value, forKey: model.centreKey)

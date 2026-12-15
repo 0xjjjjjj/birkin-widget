@@ -64,11 +64,10 @@ struct BagPhysics {
     // Bag motion.
     var swing = Pendulum()
     var yaw = Spring(x: BagPhysics.restYaw)
-    /// Where the bag settles when turned; follows wherever you leave it.
-    var yawHome = BagPhysics.restYaw
+    private var yawHome = BagPhysics.restYaw
     var pitch = Spring(x: 0)
-    var pitchHome = 0.0
-    private var lastTurn = -10.0
+    private var pitchHome = 0.0
+    private var lastTurn: Double?
     var lock = Pendulum()
     var cloche = Pendulum()
     /// The keychain charm, on its own short chain.
@@ -79,8 +78,7 @@ struct BagPhysics {
     var hop = Spring()
 
     var flapTarget = 0.0
-    /// Front of the flap, swinging from its crease (radians).
-    var drop = Spring(x: Double(BagRig.dropTilt))
+    var receiving = false
     /// Dust bag: 0 wrapped, 1 off.
     var dust = Spring(x: 1)
     var dustTarget = 1.0
@@ -106,15 +104,16 @@ struct BagPhysics {
 
     /// Where the handles settle: upright when closed; when open the front one
     /// flops forward over the front panel and the back one leans back.
-    var frontHandleTarget: Double { 0.45 * Double(smoothstep(0.3, 0.85, Float(min(1, max(0, flap.x))))) }
-    var backHandleTarget: Double { -0.14 * Double(smoothstep(0.3, 0.85, Float(min(1, max(0, flap.x))))) }
+    static let frontLean: Float = 0.45
+    static let backLean: Float = -0.14
+    private var handleTravel: Float { smoothstep(0.3, 0.85, Float(flap.x)) }
+    var frontHandleTarget: Double { Double(Self.frontLean * handleTravel) }
+    var backHandleTarget: Double { Double(Self.backLean * handleTravel) }
     var hovering = false
     var time = 0.0
 
     /// Three-quarter view, so the A-frame side shows.
     static let restYaw = 0.2
-
-    var dropTarget: Double { Double(BagRig.dropTarget(open: Float(min(1, max(0, flap.x))))) }
 
     var isMoving: Bool { abs(velocity.dx) > 4 || abs(velocity.dy) > 4 }
 
@@ -125,7 +124,7 @@ struct BagPhysics {
             && pitch.isResting(at: pitchHome)
             && squash.isResting(at: 0) && hop.isResting(at: 0)
             && flap.isResting(at: flapTarget) && hover.isResting(at: hovering ? 1 : 0)
-            && drop.isResting(at: dropTarget) && dust.isResting(at: dustTarget)
+            && dust.isResting(at: dustTarget)
             && fullness.isResting(at: fullnessTarget) && flex.isResting(at: 0)
             && lockLift.isResting(at: 0) && clocheLift.isResting(at: 0)
             && drape.isResting(at: 0) && billow.isResting(at: 0) && cordA.isResting && cordB.isResting
@@ -141,8 +140,7 @@ struct BagPhysics {
         velocity = CGVector(dx: filteredVelocity.dx * k, dy: filteredVelocity.dy * k)
         // A sideways throw sets it spinning on its handles.
         if abs(velocity.dx) > 400 {
-            lastTurn = time
-            yaw.v += velocity.dx * 0.0006
+            spin(velocity.dx * 0.0006)
         }
     }
 
@@ -239,26 +237,34 @@ struct BagPhysics {
 
             // Turn into the direction of travel a little while dragged.
             let lean = dragging ? max(-0.35, min(0.35, -filteredVelocity.dx * 0.00012)) : 0
-            // While being turned, the bag spins freely; once let go it holds
-            // wherever it ended up.
-            let turning = time - lastTurn < 0.35 || abs(yaw.v) > 0.8
             // The bag twists a little on its handles as it swings.
             yaw.v += 0.06 * swingAccel * h
-            if turning {
+            // Only a gesture or throw starts a free spin. The return spring
+            // can move just as fast without changing its own destination.
+            if let lastTurn, time - lastTurn < 0.35 || abs(yaw.v) > 0.8 {
                 yaw.v -= yaw.v * 2.2 * h
                 yawHome = yaw.x
             } else {
+                lastTurn = nil
                 let offset = remainder(yaw.x - (yawHome + lean), 2 * .pi)
-                yaw.v += (-16 * offset - 3.2 * yaw.v) * h
+                if yawHome == Self.restYaw && !dragging {
+                    yaw.v += (-36 * offset - 12 * yaw.v) * h
+                } else {
+                    yaw.v += (-16 * offset - 3.2 * yaw.v) * h
+                }
             }
             yaw.x += yaw.v * h
             pitch.step(to: pitchHome, k: 60, c: 11, dt: h)
 
             squash.step(to: 0, k: 340, c: 10, dt: h)
             hop.step(to: 0, k: 220, c: 9, dt: h)
-            flap.step(to: flapTarget, k: 22, c: 9.4, dt: h)
-            // Leather swings from the crease: underdamped, so it sways and settles.
-            drop.step(to: dropTarget, k: 70, c: 5.5, dt: h)
+            // Open promptly for an incoming file. A normal click keeps
+            // the slower hinge motion.
+            if receiving {
+                flap.step(to: flapTarget, k: 88, c: 17, dt: h)
+            } else {
+                flap.step(to: flapTarget, k: 22, c: 9.4, dt: h)
+            }
             // Unwrapping eases in, glides, and settles without overshoot.
             dust.step(to: dustTarget, k: 26, c: 10.2, dt: h)
             dust.v = max(-0.95, min(0.95, dust.v))
@@ -322,6 +328,17 @@ struct BagPhysics {
         cordB.velocity -= 1.4 * strength
     }
 
+    /// Let the weight land once, with lighter taps within a batch.
+    mutating func catchFile(last: Bool) {
+        let amount = last ? 1.0 : 0.26
+        hop.v -= 1.45 * amount
+        squash.v += 1.65 * amount
+        frontHandle.v += 0.52 * amount
+        backHandle.v -= 0.32 * amount
+        lock.velocity += 0.9 * amount
+        cloche.velocity -= 0.62 * amount
+    }
+
     mutating func tap() {
         hop.v += 2.2
         jiggle(0.8)
@@ -329,6 +346,15 @@ struct BagPhysics {
 
     mutating func tilt(_ amount: Double) {
         pitchHome = min(0.6, max(-0.35, pitchHome + amount))
+    }
+
+    var hasCustomView: Bool { yawHome != Self.restYaw || pitchHome != 0 || lastTurn != nil }
+
+    mutating func resetView() {
+        lastTurn = nil
+        yawHome = Self.restYaw
+        yaw.v = 0
+        pitchHome = 0
     }
 
     mutating func spin(_ amount: Double) {

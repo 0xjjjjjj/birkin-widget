@@ -28,7 +28,6 @@ import simd
 /// The leather colour after the owner's tint.
 struct TintedLeather { let color: NSColor }
 
-@MainActor
 final class BagRig {
     static let hitMask = 1 << 1
     static let iconMask = 1 << 2
@@ -38,8 +37,6 @@ final class BagRig {
     static let handleTop: Float = 1.10
     /// Where the pivot sits in the scene.
     static let pivotBase = SIMD3<Float>(0, 0.5, 0)
-    /// The front of the flap tilts back to follow the front panel.
-    nonisolated static let dropTilt: Float = Birkin.dropTilt
     /// Where a falling file disappears, in bag space.
     static let mouth = SIMD3<Float>(0, 0.5, 0)
     /// Piping along the seams.
@@ -55,8 +52,6 @@ final class BagRig {
     private let bodyParts = SCNNode()
     private var drape: Float = -1
     private var bodyMorphs: [MorphedMesh] = []
-    /// The straps' run through the gussets, opening with the mouth.
-    private var strapMorphs: [MorphedMesh] = []
     private var lidMorph: MorphedMesh?
     private var lastMouth: Float = 0
     private var lastFull: Float = 0
@@ -93,8 +88,7 @@ final class BagRig {
     private let thread = SCNMaterial()
     /// Handles get their own copy with deeper grain, so it reads on the thin rolls.
     private let handleLeather = SCNMaterial()
-    /// The flap's own copies of the leather, so it can stop writing depth
-    /// while it swings past the handles.
+    /// The flap has a separate trim and goatskin lining.
     private let flapTrim = SCNMaterial()
     private let flapInterior = SCNMaterial()
     private var dustBag: DustBag?
@@ -185,7 +179,7 @@ final class BagRig {
         bag.enumerateHierarchy { node, _ in node.categoryBitMask = Self.hitMask }
         bag.addChildNode(icons)
         bag.addChildNode(makeContactShadow())
-        pose(open: 0, dropAngle: Self.dropTilt, lockAngle: 0, clocheAngle: 0, roll: 0)
+        pose(open: 0, lockAngle: 0, clocheAngle: 0, roll: 0)
         setDust(1)
     }
 
@@ -198,16 +192,22 @@ final class BagRig {
         let color = TintedLeather(color: tint.apply(to: base.color))
         // Only the colour changed (a swatch, or dragging the tint sliders):
         // repaint, without rebuilding materials and their shaders.
-        if let (t, h) = appliedFinish, t == texture, h == hardware {
-            // Colours fade into each other rather than snapping.
+        if let (t, h) = appliedFinish, t == texture {
+            if h != hardware {
+                metal.diffuse.contents = hardware.color
+                metal.roughness.contents = NSNumber(value: Double(hardware.roughness))
+                appliedFinish = (texture, hardware)
+            }
             SCNTransaction.begin()
-            SCNTransaction.animationDuration = animated ? 0.28 : 0
-            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            SCNTransaction.animationDuration = animated ? 0.09 : 0
+            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeOut)
+            adjustHighlights(color.color)
             paint(color.color, stitching: stitching)
             SCNTransaction.commit()
             return
         }
         appliedFinish = (texture, hardware)
+        adjustHighlights(color.color)
         updateDrape(for: texture)
         let normal = Textures.normalMap(for: texture)
         // Every leather part is mapped at true size now, so straps and flap
@@ -276,10 +276,12 @@ final class BagRig {
 
     /// Every keychain built once, unattached, so its shaders can be compiled
     /// before it's first chosen.
+    @MainActor
     func charmPreviews() -> [SCNNode] {
         Charm.allCases.compactMap { CharmBuilder.make($0, metal: metal, fur: fur) }
     }
 
+    @MainActor
     func setCharm(_ charm: Charm) {
         guard charm != self.charm else { return }
         self.charm = charm
@@ -307,6 +309,18 @@ final class BagRig {
             charmPivot.simdOrientation = simd_quatf(angle: -s * out, axis: [0, 0, 1])
                 * simd_quatf(angle: -0.12, axis: [1, 0, 0])
         }
+    }
+
+    /// The studio light clips the crown and folds on pale hides. Ease the
+    /// diffuse response there without dulling the fittings or darker dyes.
+    private func adjustHighlights(_ color: NSColor) {
+        guard design == nil, let c = color.usingColorSpace(.sRGB) else { return }
+        let lightness = 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent
+        let intensity = 1 - 0.15 * CGFloat(smoothstep(0.62, 0.85, Float(lightness)))
+        for material in [leather, trim, handleLeather, flapTrim, edge, thread] {
+            material.diffuse.intensity = intensity
+        }
+        for pair in shapeCopies { pair.copy.diffuse.intensity = pair.original.diffuse.intensity }
     }
 
     private func paint(_ c: NSColor, stitching: Stitching) {
@@ -360,27 +374,7 @@ final class BagRig {
     /// - open: 0 closed … 1 fully open.
     /// - lockAngle / clocheAngle: world angles of the dangling pieces.
     /// - roll: current swing of the bag, so dangling pieces hang straight down.
-    /// How far the lid has rolled back (radians) at a given opening progress.
-    /// Comes to rest just past upright, behind the handles.
-    nonisolated static func lidAngle(open a: Float) -> Float {
-        -3.3 * smoothstep(0.12, 1.0, a)
-    }
-
-    /// Angle of the front of the flap relative to the lid. Lifting the flap by
-    /// its front edge unfolds it, so it ends as one flat panel standing up
-    /// behind the handles with its underside showing.
-    /// The physics springs towards this so the leather sways and settles.
-    nonisolated static func dropTarget(open a: Float) -> Float {
-        // The flap is stiff leather: it swings back as one piece, so the front
-        // keeps its angle to the lid (the physics adds only a little give).
-        dropTilt
-    }
-
-    /// - open: 0 closed … 1 fully open.
-    /// - dropAngle: current angle of the front of the flap (sprung, see `dropTarget`).
-    /// - lockAngle / clocheAngle: world angles of the dangling pieces.
-    /// - roll: current swing of the bag, so dangling pieces hang straight down.
-    func pose(open a: Float, dropAngle: Float, lockAngle: Float, clocheAngle: Float, roll: Float,
+    func pose(open a: Float, lockAngle: Float, clocheAngle: Float, roll: Float,
               frontHandleTilt: Float = 0, backHandleTilt: Float = 0, full: Float = 0, flapFlex: Float = 0,
               lockLift: Float = 0, clocheLift: Float = 0) {
         if let design {
@@ -404,7 +398,7 @@ final class BagRig {
         sangleFrame.simdPosition = [0, Birkin.touretRest.y, Birkin.touretRest.z + 0.011 * mouth]
         sangleFrame.simdEulerAngles = [panelTilt, 0, 0]
         rearTabs.simdPosition = [0, 0, -0.011 * mouth]
-        let tipLift = smoothstep(0.06, 0.22, a), aside = smoothstep(0.15, 0.48, a)
+        let tipLift = smoothstep(0.07, 0.22, a), aside = smoothstep(0.19, 0.43, a)
         for t in sangleTips {
             // Closed, the right plate lies over the left.
             let overlap: Float = t.side > 0 ? 0.035 * (1 - tipLift) : 0
@@ -412,34 +406,28 @@ final class BagRig {
                 * simd_quatf(angle: t.side * 0.54 * aside, axis: [0, 0, 1])
         }
 
-        // While the flap is moving it doesn't write depth, so the handles
-        // (drawn after it) stay in front instead of being sliced through.
-        let passing = a > 0.02 && a < 0.98
-        if flapTrim.writesToDepthBuffer == passing {
-            flapTrim.writesToDepthBuffer = !passing
-            flapInterior.writesToDepthBuffer = !passing
-            for pair in shapeCopies where pair.original === flapTrim || pair.original === flapInterior {
-                pair.copy.writesToDepthBuffer = !passing
-            }
-        }
-
-        // 3. The flap rolls back; its front hangs and swings from the crease.
-        //    The lid's curved ends keep pivoting on the rim.
+        // 3. The lid stops just inside the rear handle. The front unfolds
+        // at its own crease, then folds down first on the way back. Both
+        // angles follow the same spring so a mid-close reversal is continuous.
         flapHinge.simdPosition = Birkin.hingeRest + SIMD3(0, 0, -0.03 * mouth)
-        let angle = Self.lidAngle(open: a) + flapFlex * (1 - lift)
+        let travel = Birkin.clamp01((a - 0.15) / 0.85)
+        let angle = -1.52 * travel * smoothstep(0, 0.32, travel) + flapFlex * (1 - lift)
+        let unfold = -1.39 * smoothstep(0.35, 1, a)
         flapHinge.simdEulerAngles = [angle, 0, 0]
-        lidMorph?.set(cos(angle) - 1, sin(angle))
-        dropHinge.simdEulerAngles = [dropAngle, 0, 0]
+        lidMorph?.set(cos(angle) - 1, sin(angle), cos(unfold) - 1, sin(unfold))
+        dropHinge.simdEulerAngles = [Birkin.dropTilt + unfold, 0, 0]
 
         // 4. The gussets unfold and the panels part, taking the handles with them.
         lastMouth = mouth
         lastFull = full
         for m in bodyMorphs { m.set(mouth, full) }
-        for m in strapMorphs { m.set(mouth) }
         frontHandle.simdPosition = [0, 0, 0.019 * mouth]
         backHandle.simdPosition = [0, 0, -0.019 * mouth]
-        // Handles pivot at their bases: once the flap is off them the front one
-        // flops forward and the back one leans back (sprung, see BagPhysics).
+        // The handle openings guide the rolls upright as the flap seats.
+        // Blend out the free swing so they cannot rebound through the leather.
+        let guide = smoothstep(0.18, 0.86, a)
+        let frontHandleTilt = guide * (0.75 * BagPhysics.frontLean + 0.25 * frontHandleTilt)
+        let backHandleTilt = guide * (0.75 * BagPhysics.backLean + 0.25 * backHandleTilt)
         frontArc.simdEulerAngles = [frontHandleTilt, 0, 0]
         lastFrontTilt = frontHandleTilt
         backArc.simdEulerAngles = [backHandleTilt, 0, 0]
@@ -475,6 +463,13 @@ final class BagRig {
 
     // MARK: - Scene
 
+    // Scale the projection instead of resizing the Metal surface. The lens
+    // stays at the same position and angle, preserving perspective.
+    func setViewportScale(_ scale: CGFloat) {
+        let halfAngle = CGFloat(25.11) * .pi / 360
+        camera.camera?.fieldOfView = atan(tan(halfAngle) / scale) * 360 / .pi
+    }
+
     private func setUpScene() {
         scene.background.contents = NSColor.clear
         scene.lightingEnvironment.contents = Textures.environment()
@@ -482,7 +477,6 @@ final class BagRig {
 
         let cam = SCNCamera()
         // Wider view for the roomier window; the bag stays the same size on screen.
-        cam.fieldOfView = 25.11
         cam.zNear = 0.1
         cam.zFar = 30
         // Soft contact shadows in creases, under the flap and around hardware.
@@ -491,6 +485,7 @@ final class BagRig {
         cam.screenSpaceAmbientOcclusionNormalThreshold = 0.3
         cam.screenSpaceAmbientOcclusionDepthThreshold = 0.05
         camera.camera = cam
+        setViewportScale(1)
         camera.simdPosition = [0, 0.62, 6]
         camera.simdEulerAngles = [-atan(0.67 / 6), 0, 0]
         scene.rootNode.addChildNode(camera)
@@ -559,47 +554,78 @@ final class BagRig {
 
     // MARK: - Body
 
-    /// Builds everything shaped by how the leather drapes: the body with its
-    /// strap slits, the piped seams with their stitching and the rolled base.
-    /// Rebuilt when a leather that slumps differently is chosen.
-    private func buildBody(drape: Float) {
-        self.drape = drape
-        bodyParts.childNodes.forEach { $0.removeFromParentNode() }
-        bodyMorphs.removeAll()
+    /// The four sizes share three drapes. Cache only the immutable patterns.
+    /// Materials and morph weights belong to each individual bag.
+    private struct BodyPiece {
+        enum Surface { case body, band, piping, thread }
+        let surface: Surface
+        let base: RawMesh
+        let targets: [RawMesh]
+    }
+
+    private static let bodyPatterns = Dictionary(uniqueKeysWithValues:
+        Set(LeatherTexture.allCases.map(Birkin.drape)).map { ($0, pattern(drape: $0)) }
+    )
+
+    private static func pattern(drape: Float) -> [BodyPiece] {
         let sets = Birkin.sections(drape: drape)
+        let segments = 320
         func shell(_ s: [Mesh.Section]) -> RawMesh {
-            Birkin.bodyMesh(s, segments: 320, inset: 0.012, liningFrom: 0.42, drape: drape)
+            Birkin.bodyMesh(s, segments: segments, inset: 0.012, liningFrom: 0.42, drape: drape)
         }
-        let body = MorphedMesh(shell(sets.closed), targets: [shell(sets.open), shell(sets.full)],
-                               materials: [leather, interior])
-        bodyMorphs.append(body)
+        var closed = shell(sets.closed)
+        closed.colors = Birkin.foldColors(closed, segments: segments, rows: sets.closed.count)
+        let opened = shell(sets.open), full = shell(sets.full)
+        var pieces = [BodyPiece(surface: .body, base: closed, targets: [opened, full])]
+
+        // The four side openings are mirror images. Use the front right
+        // one as the anchor for each pose, including a bag filled with files.
+        let row = sets.closed.firstIndex { $0.y >= Birkin.touretRest.y }!
+        let anchor = row * (segments + 1) + Birkin.Slot.gussetColumn(segments)
+        for side: Float in [-1, 1] {
+            let rest = Birkin.strapThrough(side: side, open: 0, crossing: closed.pos[anchor])
+            let wide = Birkin.strapThrough(side: side, open: 1, crossing: opened.pos[anchor])
+            let stuffed = Birkin.strapThrough(side: side, open: 0, crossing: full.pos[anchor])
+            pieces.append(BodyPiece(surface: .band, base: rest.band, targets: [wide.band, stuffed.band]))
+            for i in rest.seams.indices {
+                pieces.append(BodyPiece(surface: .thread, base: rest.seams[i], targets: [wide.seams[i], stuffed.seams[i]]))
+            }
+        }
 
         // Where the front and back panels meet the gussets: a piped edge with
         // a row of saddle stitching beside it on the panel.
-        for sx: Float in [-1, 1] {
-            for sz: Float in [-1, 1] {
-                func edgeTube(_ s: [Mesh.Section]) -> RawMesh {
-                    Mesh.tubeMesh(Birkin.seamPath(s, sx: sx, sz: sz, part: 0, drape: drape).path,
-                                  radius: Self.seamRadius, sides: 6)
-                }
+        for sz: Float in [-1, 1] {
+            func edgeTube(_ s: [Mesh.Section]) -> RawMesh {
+                Mesh.tubeMesh(Birkin.piping(s, sz: sz, drape: drape), radius: Self.seamRadius, sides: 8)
+            }
+            pieces.append(BodyPiece(surface: .piping, base: edgeTube(sets.closed),
+                                    targets: [edgeTube(sets.open), edgeTube(sets.full)]))
+            for sx: Float in [-1, 1] {
                 func stitching(_ s: [Mesh.Section]) -> RawMesh {
                     let p = Birkin.seamPath(s, sx: sx, sz: sz, part: 1, drape: drape)
                     return Mesh.stitchesMesh(along: p.path, normals: p.normals, count: 54)
                 }
-                bodyMorphs.append(MorphedMesh(edgeTube(sets.closed), targets: [edgeTube(sets.open), edgeTube(sets.full)],
-                                              materials: [edge]))
-                bodyMorphs.append(MorphedMesh(stitching(sets.closed), targets: [stitching(sets.open), stitching(sets.full)],
-                                              materials: [thread]))
+                pieces.append(BodyPiece(surface: .thread, base: stitching(sets.closed),
+                                        targets: [stitching(sets.open), stitching(sets.full)]))
             }
+        }
+        return pieces
+    }
+
+    private func buildBody(drape: Float) {
+        self.drape = drape
+        bodyParts.childNodes.forEach { $0.removeFromParentNode() }
+        bodyMorphs = Self.bodyPatterns[drape]!.map { piece in
+            let materials: [SCNMaterial] = switch piece.surface {
+            case .body: [leather, interior]
+            case .band: [trim, edge]
+            case .piping: [edge]
+            case .thread: [thread]
+            }
+            return MorphedMesh(piece.base, targets: piece.targets, materials: materials)
         }
         for m in bodyMorphs { bodyParts.addChildNode(m.node) }
 
-        // The piping continues round the base of each panel.
-        for sz: Float in [-1, 1] {
-            let base = Mesh.tube(Birkin.baseSeam(sets.closed[2], sz: sz), radius: Self.seamRadius, sides: 8)
-            base.materials = [edge]
-            bodyParts.addChildNode(SCNNode(geometry: base))
-        }
         if bodyParts.parent == nil { bag.addChildNode(bodyParts) }
         for m in bodyMorphs { m.set(lastMouth, lastFull) }
     }
@@ -656,9 +682,6 @@ final class BagRig {
             let tube = roll.geometry()
             tube.materials = [handleLeather]
             let tubeNode = SCNNode(geometry: tube)
-            // Drawn after the flap, so while the flap swings past (through the
-            // slits on a real Birkin) it passes behind the handles cleanly.
-            tubeNode.renderingOrder = 20
             tubeNode.simdPosition = -origin
             arc.addChildNode(tubeNode)
 
@@ -739,8 +762,10 @@ final class BagRig {
         // The lid: one rounded fold from end to end, following the crown.
         let shape = Birkin.lid()
         let zero = [SIMD3<Float>](repeating: .zero, count: shape.mesh.pos.count)
-        let lid = MorphedMesh(shape.mesh, offsets: [(shape.cosine, zero), (shape.sine, zero)],
-                              materials: [edge, flapTrim])
+        let lid = MorphedMesh(shape.mesh, offsets: [
+            (shape.cosine, zero), (shape.sine, zero),
+            (shape.foldCosine, shape.normalCosine), (shape.foldSine, shape.normalSine)
+        ], materials: [edge, flapTrim])
         lid.node.renderingOrder = 10
         lidMorph = lid
         flapHinge.addChildNode(lid.node)
@@ -752,7 +777,8 @@ final class BagRig {
                             front: flapTrim, back: flapInterior, edge: edge)
         dropHinge.addChildNode(drop)
         func sew(_ path: [SIMD3<Float>]) {
-            let st = Mesh.stitches(along: path, normals: Array(repeating: [0, 0, 1], count: path.count))
+            let sewn = path.map { $0 - SIMD3(0, 0, Birkin.foldBack($0.x)) }
+            let st = Mesh.stitches(along: sewn, normals: Array(repeating: [0, 0, 1], count: sewn.count))
             st.materials = [thread]
             let node = SCNNode(geometry: st)
             node.renderingOrder = 5
@@ -776,8 +802,8 @@ final class BagRig {
 
     /// Sangles: each strap comes out of a slit at the front corner, runs
     /// through a fixed keeper and ends in a stitched plate over the touret.
-    /// Inside, it turns through the gusset and out of the rear slit to a
-    /// sewn end on the back panel.
+    /// The middle section is built with the gusset so it follows the folds.
+    /// The other end is sewn to the back panel.
     private func buildStraps() {
         sangleFrame.simdPosition = Birkin.touretRest
         sangleFrame.simdEulerAngles = [Birkin.dropTilt, 0, 0]
@@ -832,11 +858,6 @@ final class BagRig {
             sangleFrame.addChildNode(bar)
             sangleTips.append((tip, side))
 
-            let band = MorphedMesh(Birkin.strapThrough(side: side, open: 0),
-                                   targets: [Birkin.strapThrough(side: side, open: 1)], materials: [trim])
-            strapMorphs.append(band)
-            bag.addChildNode(band.node)
-
             let tail = cutPiece(Birkin.strapEnd(side: side), thickness: 0.011, bevel: 0.002,
                                 front: trim, back: trim, edge: edge)
             tail.renderingOrder = 0
@@ -890,6 +911,14 @@ final class BagRig {
                 if n.x >= n.y && n.x >= n.z { uv.append([p.z, -p.y]) }
                 else if n.y >= n.z { uv.append([p.x, p.z]) }
                 else { uv.append([p.x, -p.y]) }
+            }
+            if node.parent === dropHinge, g is SCNShape {
+                var flap = RawMesh(pos: pos, nrm: nrm, uv: uv, elements: g.elements.map(Mesh.triangles))
+                Birkin.bendWings(&flap)
+                let bent = flap.geometry()
+                bent.materials = g.materials
+                node.geometry = bent
+                return
             }
             let uvSource = SCNGeometrySource(textureCoordinates: uv.map { CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)) })
             let copy = SCNGeometry(sources: [SCNGeometrySource(vertices: pos.map { SCNVector3($0) }),
@@ -1156,30 +1185,30 @@ final class BagRig {
 
     // MARK: - Falling files
 
-    func makeIcon(_ image: NSImage) -> SCNNode {
+    /// Resolve the file's own icon on the worker. Ask for a representation
+    /// close to its rendered size instead of painting a 512pt Retina canvas.
+    nonisolated static func fileIcon(at path: String) -> CGImage? {
+        let image = NSWorkspace.shared.icon(forFile: path)
+        var rect = NSRect(x: 0, y: 0, width: 128, height: 128)
+        return image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+    }
+
+    func makeIcon(_ image: CGImage) -> SCNNode {
         let plane = SCNPlane(width: 0.2, height: 0.2)
         let material = SCNMaterial()
-        // Ask for the icon's high-resolution version so it stays sharp in 3D.
-        var rect = NSRect(x: 0, y: 0, width: 512, height: 512)
-        let hiRes = NSImage(size: rect.size)
-        hiRes.addRepresentation(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 512, pixelsHigh: 512,
-                                                 bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!)
-        hiRes.lockFocus()
-        image.draw(in: rect, from: .zero, operation: .copy, fraction: 1)
-        hiRes.unlockFocus()
-        material.diffuse.contents = hiRes.cgImage(forProposedRect: &rect, context: nil, hints: nil) ?? image
+        material.diffuse.contents = image
         material.diffuse.minificationFilter = .linear
         material.diffuse.magnificationFilter = .linear
         material.diffuse.mipFilter = .linear
-        // Lit softly by the scene so the files sit in it rather than glow.
-        material.lightingModel = .lambert
-        material.emission.contents = NSColor(white: 0.35, alpha: 1)
-        material.transparency = 0.9
+        material.lightingModel = .constant
+        material.writesToDepthBuffer = false
         material.isDoubleSided = true
         plane.materials = [material]
         let node = SCNNode(geometry: plane)
         node.castsShadow = false
+        // Draw transparent icons after the flap and trim. The depth buffer
+        // still hides them behind the front handle and inside the bag.
+        node.renderingOrder = 100
         node.categoryBitMask = Self.iconMask
         icons.addChildNode(node)
         return node
@@ -1211,5 +1240,19 @@ extension BagRig {
         if let dustBag { nodes.append(dustBag.node) }
         bag.enumerateChildNodes { node, _ in if node.renderingOrder == -10 { nodes.append(node) } }
         return nodes
+    }
+}
+
+/// Construct an independent scene off the UI thread. Only the controller
+/// can use the rig once it's handed over. Serialize builds to limit peak
+/// memory and let a requested style take priority over speculative ones.
+actor BagBuilder {
+    static let shared = BagBuilder()
+
+    func build(style: BagStyle, texture: LeatherTexture, leather: Leather,
+               hardware: Hardware, stitching: Stitching) -> sending BagRig {
+        let rig = BagRig(style: style, texture: texture)
+        rig.apply(leather: leather, texture: texture, hardware: hardware, stitching: stitching)
+        return rig
     }
 }

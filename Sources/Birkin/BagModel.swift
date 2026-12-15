@@ -131,20 +131,41 @@ final class BagModel: ObservableObject {
         }
     }
 
-    @discardableResult
-    func add(_ urls: [URL], copy: Bool) -> [BagItem] {
-        let result = store.add(urls, copy: copy)
-        items = store.items
-        if !result.errors.isEmpty { present(result.errors, verb: "put in the bag") }
-        return result.added
+    /// Each bag has one writer. A second drop queues behind the first
+    /// without blocking the window or racing its destination filenames.
+    @Published private(set) var isAdding = false
+    private var pendingDrops = 0
+    private var lastDrop: Task<Void, Never>?
+
+    func add(_ urls: [URL], copy: Bool, completion: @escaping ([BagItem]) -> Void) {
+        pendingDrops += 1
+        isAdding = true
+        lastDrop = Task { [previous = lastDrop] in
+            await previous?.value
+            let result = await store.add(urls, copy: copy)
+            items = store.items
+            pendingDrops -= 1
+            if pendingDrops == 0 {
+                lastDrop = nil
+                isAdding = false
+            }
+            completion(result.added)
+            if !result.errors.isEmpty { present(result.errors, verb: "put in the bag") }
+        }
+    }
+
+    func finishDrops() async {
+        while let task = lastDrop { await task.value }
     }
 
     func takeOut(_ item: BagItem) {
+        guard !isAdding else { return }
         do { try store.takeOut(item) } catch { present([error], verb: "take out") }
         items = store.items
     }
 
     func takeOutAll() {
+        guard !isAdding else { return }
         let errors = store.takeOutAll()
         items = store.items
         if !errors.isEmpty { present(errors, verb: "take out") }
@@ -156,10 +177,6 @@ final class BagModel: ObservableObject {
 
     func reveal(_ item: BagItem) {
         NSWorkspace.shared.activateFileViewerSelecting([store.url(for: item)])
-    }
-
-    func icon(for item: BagItem) -> NSImage {
-        NSWorkspace.shared.icon(forFile: store.url(for: item).path)
     }
 
     private func present(_ errors: [Error], verb: String) {

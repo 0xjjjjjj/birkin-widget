@@ -21,12 +21,15 @@ enum Birkin {
     static let handleX: Float = 0.14
     static let top: Float = 0.733
 
-    /// The strap slits, cut through the body on four columns.
+    /// Front and back strap slits, plus two openings in each folded side.
     enum Slot {
         static let x: Float = 0.408
         static let radius: Float = 0.0085
         static let bottom: Float = 0.531
         static let top: Float = 0.592
+
+        /// Centre of the side opening, measured from the centre of the pleat.
+        static func gussetColumn(_ segments: Int) -> Int { segments / 32 }
     }
 
     // MARK: - Profiles
@@ -39,7 +42,15 @@ enum Birkin {
     static func depth(_ y: Float) -> Float { 0.533 - (0.533 - 0.12) * clamp01(y / top) }
 
     /// The lid's crown: the mouth dips toward the ends.
-    static func crown(_ x: Float) -> Float { -0.046 * (x / halfFlap) * (x / halfFlap) }
+    static func crown(_ x: Float) -> Float {
+        let u = x / halfFlap
+        return -0.038 * u * u - 0.01 * pow(u, 6)
+    }
+
+    // The ends of the flap roll back around the shoulders of the bag.
+    static let wingStart: Float = 0.384, wingEnd: Float = 0.479, wingDepth: Float = 0.018
+    static func foldBack(_ x: Float) -> Float { wingDepth * smoothstep(wingStart, wingEnd, abs(x)) }
+
     static func rimCurve(_ x: Float, _ y: Float) -> Float { crown(x) * smoothstep(0.55, top, y) }
     static func handleTop(rise: Float) -> Float { hingeRest.y + 0.257 * rise }
 
@@ -92,18 +103,19 @@ enum Birkin {
         rows += [0.03, Slot.bottom, Slot.top, top]
         rows.sort()
         var closed: [Mesh.Section] = [
-            .init(y: 0, w: 0.948 - 0.048 * drape, d: 0.476 - 0.026 * drape, n: n),
-            .init(y: 0.006, w: 0.974 - 0.049 * drape, d: 0.507 - 0.032 * drape, n: n),
-            .init(y: 0.015, w: 0.99 - 0.044 * drape, d: 0.52 - 0.023 * drape, n: n),
+            .init(y: 0, w: 0.948 - 0.018 * drape, d: 0.476 - 0.004 * drape, n: n),
+            .init(y: 0.006, w: 0.974 - 0.024 * drape, d: 0.507 - 0.01 * drape, n: n),
+            .init(y: 0.015, w: 0.99 - 0.022 * drape, d: 0.52 - 0.009 * drape, n: n),
         ]
         closed += rows.map { y in
             let heel = bell((y - 0.075) / 0.069)
             let waist = bell((y - 0.35) / 0.15)
-            let w = width(y) + drape * (0.016 * heel - 0.022 * waist - 0.046 * bell((y - 0.015) / 0.035))
-            let d = depth(y) + drape * (0.053 * bell((y - 0.17) / 0.153)
-                - 0.048 * bell((y - 0.015) / 0.048) - 0.014 * bell((y - 0.438) / 0.09))
+            let w = width(y) + drape * (0.014 * heel - 0.01 * waist - 0.034 * bell((y - 0.008) / 0.032))
+            let d = depth(y) + drape * (0.036 * bell((y - 0.16) / 0.144)
+                - 0.026 * bell((y - 0.015) / 0.04) - 0.012 * bell((y - 0.438) / 0.09))
+            let bow = sin(Float.pi * clamp01((y - 0.015) / 0.535))
             let bulge = 0.007 * smoothstep(0.015, 0.08, y)
-                + (0.012 + 0.021 * drape) * sin(.pi * clamp01((y - 0.015) / 0.535))
+                + (0.012 + 0.011 * drape) * bow * bow
             let pinch = (0.097 + 0.072 * drape) * smoothstep(0.103, 0.607, y)
             return Mesh.Section(y: y, w: w, d: d, n: n, pinch: pinch, bulge: bulge)
         }
@@ -135,20 +147,23 @@ enum Birkin {
         // out towards the foot, then relaxes into the rounded corners.
         let gusset = 1 - smoothstep(0.68, 0.97, side)
         let ridge = bell((side - (0.64 - 0.3 * y)) / 0.25)
-        let belly = 0.018 * bell((y - 0.17) / 0.115) - 0.013 * bell((y - 0.36) / 0.1)
-        let lip = 0.014 * ridge * smoothstep(0.12, 0.46, y) * (1 - smoothstep(0.56, 0.72, y))
-        let dx = gusset * (free * belly + softness * lip)
+        let belly = 0.011 * bell((y - 0.13) / 0.09) - 0.007 * bell((y - 0.345) / 0.122)
+        let lip = 0.008 * ridge * smoothstep(0.13, 0.42, y) * (1 - smoothstep(0.54, 0.72, y))
+        let tuck = bell((side - 0.29) / 0.12) * smoothstep(0.34, 0.62, y)
+        let dx = gusset * (free * belly + softness * (lip - 0.012 * tuck))
 
-        // Shallow, offset folds run from the lower corners up into the panels.
+        // Shallow folds at the corners, with a diagonal pull under each strap.
         let panel = 1 - smoothstep(0.79, 0.96, across)
-        let shoulder = 0.334 + 0.06 * u - 0.07 * u * u
-        let crease = 0.052 + 0.21 * (1 - across) + 0.013 * u
+        let shoulder = 0.336 + 0.091 * u - 0.036 * u * u
+        let crease = 0.027 + 0.2 * (1 - across) + 0.01 * u
         let corner = smoothstep(0.32, 0.78, across)
-            * (0.016 * bell((y - crease + 0.052) / 0.055) - 0.014 * bell((y - crease) / 0.042))
-        let sweep = (0.016 * bell((y - shoulder - 0.077) / 0.088)
-            - 0.018 * bell((y - shoulder) / 0.065)) * bell((u + 0.24) / 0.69)
-        let dz = free * panel * (corner + sweep)
-        return [x + sign(x) * dx, y + rimCurve(x, y), z + sign(z) * dz]
+            * (0.004 * bell((y - crease + 0.041) / 0.038) - 0.012 * bell((y - crease) / 0.039))
+        let sweep = (0.009 * bell((y - shoulder - 0.067) / 0.084)
+            - 0.013 * bell((y - shoulder) / 0.073)) * bell((u + 0.24) / 0.69)
+        let tension = bell((across - 0.84 + (0.5 - y) * 0.46) / 0.105) * bell((y - 0.408) / 0.13)
+        let dz = free * panel * (corner + sweep - 0.014 * tension)
+        let lift = 0.005 * softness * panel * (1 - smoothstep(0.015, 0.115, y)) * (1 - u * u)
+        return [x + sign(x) * dx, y + rimCurve(x, y) + lift, z + sign(z) * dz]
     }
 
     /// Where the four seams run: the piped edge (part 0) and the stitching
@@ -168,13 +183,26 @@ enum Birkin {
         return (path, normals)
     }
 
-    /// The rolled seam round the base of a panel.
-    static func baseSeam(_ base: Mesh.Section, sz: Float) -> [SIMD3<Float>] {
-        (-48...48).map { i in
-            let x = Float(i) / 48 * base.w / 2 * pow(0.5, 1 / base.n)
-            let z = sz * base.d / 2 * pow(max(0, 1 - pow(abs(2 * x / base.w), base.n)), 1 / base.n)
-            return [x, base.y, z + sz * 0.002]
+    /// One continuous welt around the panel, with a rounded turn at each foot.
+    static func piping(_ sections: [Mesh.Section], sz: Float, drape: Float) -> [SIMD3<Float>] {
+        let base = sections[2]
+        let limit = base.w / 2 * pow(0.5, 1 / base.n) - 0.028
+        func bottom(_ x: Float) -> SIMD3<Float> {
+            let z = sz * base.d / 2 * pow(1 - pow(abs(2 * x / base.w), base.n), 1 / base.n)
+            return drapePoint(base, [x, z + sz * 0.002], softness: drape)
         }
+        func side(_ sx: Float) -> [SIMD3<Float>] {
+            let edge = seamPath(sections, sx: sx, sz: sz, part: 0, drape: drape).path
+            let a = bottom(sx * limit), b = edge[0], c = edge[2]
+            var turn: [SIMD3<Float>] = []
+            for i in 0..<6 {
+                let t = Float(i) / 6, u = 1 - t
+                turn.append(u * u * a + 2 * u * t * b + t * t * c)
+            }
+            return turn + edge.dropFirst(2)
+        }
+        let hem = (-39...39).map { bottom(Float($0) / 40 * limit) }
+        return side(-1).reversed() + hem + side(1)
     }
 
     // MARK: - Body
@@ -223,13 +251,17 @@ enum Birkin {
         return out
     }
 
-    /// Shell, lining following the folded shell, the walls of the four strap
+    /// Shell, lining following the folded shell, the walls of the strap
     /// slits, rim and floors. Element 0 is the outside, element 1 the inside.
     static func bodyMesh(_ sections: [Mesh.Section], segments: Int, inset: Float, liningFrom: Float,
                          drape: Float) -> RawMesh {
         let cols = segments + 1, quarter = segments / 4
         let slit = Int((Float(quarter) * 0.32).rounded())
-        let cuts: Set<Int> = [slit, 2 * quarter - slit - 1, 2 * quarter + slit, segments - slit - 1]
+        let gusset = Slot.gussetColumn(segments)
+        var cuts = Set<Int>()
+        for c in [slit] + Array((gusset - 2)..<(gusset + 2)) {
+            cuts.formUnion([c, 2 * quarter - c - 1, 2 * quarter + c, segments - c - 1])
+        }
         var pos: [SIMD3<Float>] = [], uv: [SIMD2<Float>] = []
         pos.reserveCapacity(sections.count * cols * 2)
         uv.reserveCapacity(sections.count * cols * 2)
@@ -294,7 +326,7 @@ enum Birkin {
         var nrm = Array(gridNormals(pos, outer, rows: sections.count, cols: cols, start: 0)[..<liningStart])
         nrm += gridNormals(pos, inner, rows: lining.count, cols: cols, start: liningStart)[liningStart...]
 
-        // Join shell and lining round the four cutouts, with a clean cut edge.
+        // Join shell and lining only around the perimeter of each opening.
         var walls: [UInt32] = []
         let toLining = liningStart - first
         func wall(_ a: Int, _ b: Int, _ normal: SIMD3<Float>) {
@@ -306,10 +338,12 @@ enum Birkin {
         }
         for c in cuts.sorted() {
             let s: Float = c < 2 * quarter ? -1 : 1
+            let onSide = min(c % (2 * quarter), 2 * quarter - 1 - c % (2 * quarter)) < slit
+            let intoCut: SIMD3<Float> = onSide ? [0, 0, c < quarter || c >= 3 * quarter ? 1 : -1] : [s, 0, 0]
             for r in 0..<(sections.count - 1) where inSlot(r, sections) {
                 let a = r * cols + c, b = a + 1
-                wall(a, a + cols, [s, 0, 0])
-                wall(b, b + cols, [-s, 0, 0])
+                if !cuts.contains(c - 1) { wall(a, a + cols, intoCut) }
+                if !cuts.contains(c + 1) { wall(b, b + cols, -intoCut) }
                 if sections[r].y == Slot.bottom { wall(a, b, [0, 1, 0]) }
                 if sections[r + 1].y == Slot.top { wall(a + cols, b + cols, [0, -1, 0]) }
             }
@@ -343,6 +377,37 @@ enum Birkin {
         Mesh.orient(&rim, pos) { _ in [0, 1, 0] }
         let floor = fan(copyRing(liningStart, [0, 1, 0]), [0, 1, 0])
         return RawMesh(pos: pos, nrm: nrm, uv: uv, elements: [outer + bottom, rim + inner + floor + walls])
+    }
+
+    /// Bake soft shadows into the outer leather once per drape. Sample the
+    /// horizon in both directions along a row and up and down the panel.
+    /// The duplicate last column shares the first column's neighbours.
+    static func foldColors(_ mesh: RawMesh, segments: Int, rows: Int) -> [SIMD4<Float>] {
+        let cols = segments + 1
+        var colors = [SIMD4<Float>](repeating: .one, count: mesh.pos.count)
+        let steps = [2, 4, 7, 11]
+        for r in 0..<rows {
+            for c in 0..<segments {
+                let i = r * cols + c
+                var blocked: Float = 0
+                for axis in [-cols, cols, -1, 1] {
+                    var horizon: Float = 0
+                    for step in steps {
+                        let j = abs(axis) == 1 ? r * cols + (c + segments + step * axis) % segments : i + step * axis
+                        guard j >= 0, j < rows * cols else { break }
+                        let delta = mesh.pos[j] - mesh.pos[i]
+                        let distance = simd_length(delta)
+                        let slope = simd_dot(mesh.nrm[i], delta) / max(distance, 0.001)
+                        horizon = max(horizon, slope * (1 - smoothstep(0.04, 0.16, distance)))
+                    }
+                    blocked += horizon
+                }
+                let light = max(0.42, 1 - 0.34 * blocked)
+                colors[i] = [light, light, light, 1]
+            }
+            colors[r * cols + segments] = colors[r * cols]
+        }
+        return colors
     }
 
     /// Smooth normals for a closed grid of rings (first and last columns coincide).
@@ -416,6 +481,10 @@ enum Birkin {
         /// section's pivot on the curved rim as the lid turns.
         var cosine: [SIMD3<Float>]
         var sine: [SIMD3<Float>]
+        var foldCosine: [SIMD3<Float>]
+        var foldSine: [SIMD3<Float>]
+        var normalCosine: [SIMD3<Float>]
+        var normalSine: [SIMD3<Float>]
     }
 
     /// The rounded fold, extruded from one end of the bag to the other and
@@ -483,7 +552,7 @@ enum Birkin {
         func place(_ x: Float, _ q: SIMD2<Float>) -> SIMD3<Float> {
             let sag = crown(x)
             let z = q.x
-            return [x, q.y + sag, z + sag * tan(dropTilt) * (2 * smoothstep(0, flapDepth, z) - 1)]
+            return [x, q.y + sag, z + (sag * tan(dropTilt) - foldBack(x)) * (2 * smoothstep(0, flapDepth, z) - 1)]
         }
         for k in 0...steps {
             let x = halfFlap * (2 * Float(k) / Float(steps) - 1)
@@ -540,7 +609,25 @@ enum Birkin {
             cosine.append([0, dy, dz])
             sine.append([0, dz, -dy])
         }
-        return Lid(mesh: RawMesh(pos: pos, nrm: nrm, uv: uv, elements: [caps, sides]), cosine: cosine, sine: sine)
+        // Rotate the rounded front lip with the flap, fading the rotation
+        // into the flat lid. Use the pattern coordinate before bending the
+        // wings, so the crease stays joined all the way to both corners.
+        var foldCosine: [SIMD3<Float>] = [], foldSine: [SIMD3<Float>] = []
+        var normalCosine: [SIMD3<Float>] = [], normalSine: [SIMD3<Float>] = []
+        let capStart = (steps + 1) * per
+        for (i, p) in pos.enumerated() {
+            let z = i < capStart ? ringPoints[i % per].x : profile[(i - capStart) % m].x
+            let weight = smoothstep(0.131, flapDepth, z)
+            let d = (p - SIMD3(0, 0, flapDepth)) * weight
+            let n = nrm[i] * weight
+            foldCosine.append([0, d.y, d.z])
+            foldSine.append([0, -d.z, d.y])
+            normalCosine.append([0, n.y, n.z])
+            normalSine.append([0, -n.z, n.y])
+        }
+        return Lid(mesh: RawMesh(pos: pos, nrm: nrm, uv: uv, elements: [caps, sides]),
+                   cosine: cosine, sine: sine, foldCosine: foldCosine, foldSine: foldSine,
+                   normalCosine: normalCosine, normalSine: normalSine)
     }
 
     /// Triangulates a simple polygon (indices into it).
@@ -583,6 +670,72 @@ enum Birkin {
     static let tabs: [(Float, Float)] = [(-0.393, -0.161), (-0.119, 0.119), (0.161, 0.393)]
     /// The flap front's top edge, following the crown.
     static func flapTop(_ x: Float) -> Float { (-0.014 + crown(x)) / cos(dropTilt) }
+
+    /// SceneKit can span the entire flat flap with a single triangle. Slice
+    /// triangles crossing a wing before bending so the centre stays flat.
+    /// Keep each face, bevel and cut edge in its original material group.
+    static func bendWings(_ mesh: inout RawMesh) {
+        let span = wingEnd - wingStart
+        let cuts = (0..<10).map { wingStart + Float($0) * span / 10 }
+        let planes = cuts.reversed().map { -$0 } + cuts
+
+        func intersection(_ a: Int, _ b: Int, at x: Float) -> Int {
+            let t = (x - mesh.pos[a].x) / (mesh.pos[b].x - mesh.pos[a].x)
+            let i = mesh.pos.count
+            mesh.pos.append(mesh.pos[a] + t * (mesh.pos[b] - mesh.pos[a]))
+            mesh.nrm.append(mesh.nrm[a] + t * (mesh.nrm[b] - mesh.nrm[a]))
+            mesh.uv.append(mesh.uv[a] + t * (mesh.uv[b] - mesh.uv[a]))
+            return i
+        }
+
+        for group in mesh.elements.indices {
+            let indices = mesh.elements[group]
+            var result: [UInt32] = []
+            result.reserveCapacity(indices.count)
+            func emit(_ polygon: [Int]) {
+                for i in polygon.indices.dropFirst(2) {
+                    result.append(UInt32(polygon[0]))
+                    result.append(UInt32(polygon[i - 1]))
+                    result.append(UInt32(polygon[i]))
+                }
+            }
+            for k in stride(from: 0, to: indices.count, by: 3) {
+                let a = Int(indices[k]), b = Int(indices[k + 1]), c = Int(indices[k + 2])
+                let lo = min(mesh.pos[a].x, mesh.pos[b].x, mesh.pos[c].x)
+                let hi = max(mesh.pos[a].x, mesh.pos[b].x, mesh.pos[c].x)
+                if lo >= -wingStart && hi <= wingStart {
+                    result.append(contentsOf: indices[k...k + 2])
+                    continue
+                }
+                var polygon = [a, b, c]
+                for x in planes where x > lo && x < hi {
+                    var left: [Int] = [], right: [Int] = []
+                    for i in polygon.indices {
+                        let p = polygon[i], q = polygon[(i + 1) % polygon.count]
+                        let d = mesh.pos[p].x - x
+                        if d <= 0 { left.append(p) }
+                        if d >= 0 { right.append(p) }
+                        if d * (mesh.pos[q].x - x) < 0 {
+                            let v = intersection(p, q, at: x)
+                            left.append(v)
+                            right.append(v)
+                        }
+                    }
+                    emit(left)
+                    polygon = right
+                }
+                emit(polygon)
+            }
+            mesh.elements[group] = result
+        }
+        for i in mesh.pos.indices {
+            let x = mesh.pos[i].x, t = clamp01((abs(x) - wingStart) / span)
+            let slope = sign(x) * wingDepth * 6 * t * (1 - t) / span
+            mesh.pos[i].z -= foldBack(x)
+            let n = mesh.nrm[i]
+            mesh.nrm[i] = simd_normalize([n.x + slope * n.z, n.y, n.z])
+        }
+    }
 
     /// The front of the flap: curved top, three tabs, round handle openings
     /// running out to the hem in slits, and the slot for the touret.
@@ -650,10 +803,14 @@ enum Birkin {
     /// facing out from `inner` to `outer`.
     static func ribbon(outer: [SIMD3<Float>], inner: [SIMD3<Float>], height: Float) -> RawMesh {
         var verts: [SIMD3<Float>] = [], norms: [SIMD3<Float>] = [], idx: [UInt32] = []
+        var uv: [SIMD2<Float>] = []
         let h = height / 2, up = SIMD3<Float>(0, 1, 0)
         func strip(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>], _ normal: (Int) -> SIMD3<Float>) {
             let base = UInt32(verts.count)
+            var run: Float = 0
             for i in a.indices {
+                if i > 0 { run += simd_distance(a[i - 1], a[i]) }
+                uv.append([run, 0]); uv.append([run, simd_distance(a[i], b[i])])
                 verts.append(a[i]); verts.append(b[i])
                 norms.append(normal(i)); norms.append(normal(i))
             }
@@ -662,25 +819,35 @@ enum Birkin {
                 idx += [k, k + 1, k + 2, k + 1, k + 3, k + 2]
             }
         }
-        func faceNormal(_ i: Int) -> SIMD3<Float> { simd_normalize(outer[i] - inner[i]) }
+        func faceNormal(_ i: Int) -> SIMD3<Float> {
+            let tangent = outer[min(i + 1, outer.count - 1)] - outer[max(i - 1, 0)]
+            let n = simd_normalize(simd_cross(tangent, up))
+            return simd_dot(n, outer[i] - inner[i]) < 0 ? -n : n
+        }
         let top = outer.map { $0 + up * h }, bottom = outer.map { $0 - up * h }
         let itop = inner.map { $0 + up * h }, ibottom = inner.map { $0 - up * h }
         strip(top, bottom, faceNormal)
+        strip(ibottom, itop) { -faceNormal($0) }
+        let edgeStart = idx.count
         strip(itop, top) { _ in up }
         strip(bottom, ibottom) { _ in -up }
-        strip(ibottom, itop) { -faceNormal($0) }
         Mesh.orient(&idx, verts, normals: norms)
-        return RawMesh(pos: verts, nrm: norms, uv: verts.map { [$0.x + $0.z, $0.y] }, elements: [idx])
+        return RawMesh(pos: verts, nrm: norms, uv: uv, elements: [Array(idx[..<edgeStart]), Array(idx[edgeStart...])])
     }
 
-    /// Each strap turns through the front slit, runs inside the gusset and
-    /// comes back out through the rear slit to its sewn end.
-    static func strapThrough(side: Float, open: Float) -> RawMesh {
+    /// A sangle passes inside each corner but bridges the pleat on the
+    /// outside. Locate the two turns from the actual folded shell so the
+    /// leather and both rows of stitching travel with the slits.
+    static func strapThrough(side: Float, open: Float, crossing: SIMD3<Float>) -> (band: RawMesh, seams: [RawMesh]) {
         let entry = Slot.x - 0.014
         var outer: [SIMD3<Float>] = [], inner: [SIMD3<Float>] = []
-        for face: Float in [1, -1] {
-            let z = (face > 0 ? touretRest.z + 0.013 : 0.129) + open * 0.011
-            let y = touretRest.y + (face > 0 ? 0.004 : 0)
+        let tilt = dropTilt * (1 - 0.35 * open)
+        let mid = touretRest.y + 0.001
+        let front = touretRest.z + 0.014 * cos(tilt) + open * 0.011
+        let back: Float = 0.129 + open * 0.011
+        func turn(_ face: Float) {
+            let z = face > 0 ? front : back
+            let y = face > 0 ? touretRest.y - 0.014 * sin(tilt) : touretRest.y
             for i in 0...8 {
                 let a = Float.pi / 2 * Float(face > 0 ? i : 8 - i) / 8
                 func point(_ r: Float) -> SIMD3<Float> {
@@ -689,22 +856,37 @@ enum Birkin {
                 outer.append(point(0.019))
                 inner.append(point(0.009))
             }
-            if face > 0 {
-                for dz: Float in [0.085, 0, -0.085] {
-                    let x = Slot.x - (dz == 0 ? 0.054 : 0)
-                    outer.append([side * (x + 0.005), y, dz])
-                    inner.append([side * (x - 0.005), y, dz])
-                }
-            }
+        }
+        turn(1)
+        let start = outer.count
+        let reach = crossing.z + 0.045
+        let bridge = crossing.x + 0.013
+        for i in -16...16 {
+            let z = -Float(i) / 16 * reach
+            let t = smoothstep(crossing.z - 0.022, crossing.z + 0.022, abs(z))
+            // Cross the middle of the cut, then ease back to the panel slot.
+            let inside = crossing.x - 0.023
+            let x = bridge + (inside - bridge) * t
+                + (Slot.x - inside) * smoothstep(crossing.z + 0.016, reach, abs(z))
+            let y = mid - 0.002 * (1 - t)
+            outer.append([side * (x + 0.005), y, z])
+            inner.append([side * (x - 0.005), y, z])
+        }
+        let end = outer.count
+        turn(-1)
+        // Follow the panel rake at the corners, fading to zero across the pleat.
+        func raked(_ p: SIMD3<Float>) -> SIMD3<Float> {
+            let weight = sign(p.z) * smoothstep(crossing.z, reach, abs(p.z))
+            return p + SIMD3(0, 0, weight * (p.y - touretRest.y) * sin(tilt))
         }
         var band = ribbon(outer: outer, inner: inner, height: 0.049)
-        // Slope the turns to match the rake of the front and back panels.
-        let tilt = dropTilt * (1 - 0.35 * open)
-        for i in band.pos.indices {
-            let p = band.pos[i]
-            band.pos[i].z += sign(p.z) * (p.y - touretRest.y) * sin(tilt)
+        band.pos = band.pos.map(raked)
+        let seams = [Float(-0.017), 0.017].map { dy in
+            let path = outer[start..<end].map { raked($0 + SIMD3(0, dy, 0)) }
+            let normals = (start..<end).map { band.nrm[2 * $0] }
+            return Mesh.stitchesMesh(along: path, normals: normals, length: 0.0075, count: 18)
         }
-        return band
+        return (band, seams)
     }
 }
 

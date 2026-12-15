@@ -89,6 +89,7 @@ enum GLB {
         var pos: [SIMD3<Float>] = []
         var nrm: [SIMD3<Float>] = []
         var uv: [SIMD2<Float>] = []
+        var colors: [SIMD3<Float>] = []
         var idx: [UInt32] = []
     }
 
@@ -113,6 +114,7 @@ enum GLB {
             let pos = floats(vs, 3).map { SIMD3<Float>($0[0], $0[1], $0[2]) }
             var nrm = g.sources(for: .normal).first.map { floats($0, 3).map { SIMD3<Float>($0[0], $0[1], $0[2]) } } ?? []
             var uv = g.sources(for: .texcoord).first.map { floats($0, 2).map { SIMD2<Float>($0[0], $0[1]) } } ?? []
+            let colors = g.sources(for: .color).first.map { floats($0, 3).map { SIMD3<Float>($0[0], $0[1], $0[2]) } } ?? []
             guard !pos.isEmpty else { return }
             if nrm.count != pos.count { nrm = Array(repeating: [0, 1, 0], count: pos.count) }
             if uv.count != pos.count { uv = Array(repeating: .zero, count: pos.count) }
@@ -126,7 +128,7 @@ enum GLB {
                 return l > 1e-8 ? v / l : [0, 1, 0]
             }
             for (i, element) in g.elements.enumerated() {
-                var tris = triangles(element)
+                var tris = Mesh.triangles(element)
                 guard !tris.isEmpty else { continue }
                 if flip { for t in stride(from: 0, to: tris.count, by: 3) { tris.swapAt(t + 1, t + 2) } }
                 let material = original.materials[i % original.materials.count]
@@ -145,6 +147,8 @@ enum GLB {
                     b.pos.append(worldPos[Int(v)])
                     b.nrm.append(worldNrm[Int(v)])
                     b.uv.append(uv[Int(v)])
+                    // Unshaded parts can share the leather material with the pleated shell.
+                    b.colors.append(colors.count == pos.count ? colors[Int(v)] : .one)
                     b.idx.append(j)
                 }
                 batches[key] = b
@@ -166,44 +170,6 @@ enum GLB {
             }
         }
         return out
-    }
-
-    /// Triangle list from any element (strips and polygons included).
-    private static func triangles(_ e: SCNGeometryElement) -> [UInt32] {
-        let size = e.bytesPerIndex
-        let indices: [UInt32] = e.data.withUnsafeBytes { raw in
-            (0..<(raw.count / size)).map { i in
-                switch size {
-                case 1: UInt32(raw.load(fromByteOffset: i, as: UInt8.self))
-                case 2: UInt32(raw.loadUnaligned(fromByteOffset: i * 2, as: UInt16.self))
-                default: raw.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self)
-                }
-            }
-        }
-        switch e.primitiveType {
-        case .triangles:
-            return Array(indices.prefix(e.primitiveCount * 3))
-        case .triangleStrip:
-            var out: [UInt32] = []
-            for i in 0..<max(0, indices.count - 2) {
-                let (a, b, c) = (indices[i], indices[i + 1], indices[i + 2])
-                if a == b || b == c || a == c { continue }
-                out += i % 2 == 0 ? [a, b, c] : [b, a, c]
-            }
-            return out
-        case .polygon:
-            // Vertex counts first, then each polygon's indices.
-            let counts = indices.prefix(e.primitiveCount).map(Int.init)
-            var cursor = e.primitiveCount, out: [UInt32] = []
-            for n in counts {
-                guard cursor + n <= indices.count else { break }
-                for k in 1..<max(1, n - 1) { out += [indices[cursor], indices[cursor + k], indices[cursor + k + 1]] }
-                cursor += n
-            }
-            return out
-        default:
-            return []
-        }
     }
 
     // MARK: - Writing
@@ -241,7 +207,12 @@ enum GLB {
                 i = accessor(view(b.idx, target: 34963), count: b.idx.count, type: "SCALAR", component: 5125)
             }
             materials.append(material(b))
-            primitives.append(["attributes": ["POSITION": p, "NORMAL": n, "TEXCOORD_0": t], "indices": i,
+            var attributes = ["POSITION": p, "NORMAL": n, "TEXCOORD_0": t]
+            if b.colors.contains(where: { $0 != .one }) {
+                let rgb = b.colors.flatMap { [$0.x, $0.y, $0.z] }
+                attributes["COLOR_0"] = accessor(view(rgb, target: 34962), count: b.colors.count, type: "VEC3")
+            }
+            primitives.append(["attributes": attributes, "indices": i,
                                "material": materials.count - 1])
         }
         align()

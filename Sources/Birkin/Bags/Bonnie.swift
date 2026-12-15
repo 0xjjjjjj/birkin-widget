@@ -18,7 +18,6 @@ import simd
 ///   lower corners. Piped top edges and base.
 ///
 /// Opening slides the zip pull along and the lips part into an almond mouth.
-@MainActor
 final class Bonnie: BagDesign {
     let hangTop: Float = BonnieShape.handleTop
     /// The left handle ring, at the top corner.
@@ -258,7 +257,6 @@ enum BonnieShape {
     static let ringY: Float = 0.567 + 0.026
     static let ringR: Float = 0.026
     static let ringPipe: Float = 0.0045
-    nonisolated(unsafe) static var handleArchRange = 0...0
 
     static let zipHalf: Float = 0.385
     static let sliderClosed = SIMD3<Float>(-0.355, 0.567 + 0.0085, 0)
@@ -692,7 +690,6 @@ enum BonnieShape {
             let a = Float.pi + Float(i) / 10 * .pi
             right.append([ringX + wrapR * cos(a), barY + wrapR * sin(a), 0])
         }
-        let archStart = right.count
         // The arch, rising straight off the ring and rounding over the top.
         let steps = 90
         var arch: [SIMD3<Float>] = []
@@ -705,7 +702,6 @@ enum BonnieShape {
         // Mirror the right end for the left.
         let left = right.reversed().map { SIMD3<Float>(-$0.x, $0.y, $0.z) }
         let path = right + arch + left
-        handleArchRange = (archStart + 3)...(archStart + steps - 3)
 
         var outs: [SIMD3<Float>] = []
         for i in path.indices {

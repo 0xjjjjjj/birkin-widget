@@ -9,7 +9,6 @@ import simd
 /// handles hang from round rings on short tabs; a cluster of plain metal
 /// charms swings from the front right ring. The top closes with a zip that
 /// parts when the bag opens.
-@MainActor
 final class LadyDior: BagDesign {
     let hangTop: Float = LDShape.handleTop + 0.018
     /// The front-left handle ring (the bag's own charms hang on the right).
@@ -802,7 +801,6 @@ enum LDShape {
 /// The zip across the top: two tapes meeting over the mouth, with gold teeth.
 /// When the bag opens the back tape stands up and leans out, the front one
 /// drops inside, and the lining shows between them. Rebuilt only while opening.
-@MainActor
 final class LDZip {
     let node = SCNNode()
     private let materials: [SCNMaterial]

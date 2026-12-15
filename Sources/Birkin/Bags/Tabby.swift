@@ -9,7 +9,6 @@ import simd
 /// Opening: the magnet lets go, the cushion lifts and unrolls back behind the
 /// bag (soft leather: it straightens as it goes and droops a little at the
 /// end), then the mouth widens.
-@MainActor
 final class Tabby: BagDesign {
     let hangTop: Float = TabbyShape.strapApex
     /// The left strap ring, on the gusset.

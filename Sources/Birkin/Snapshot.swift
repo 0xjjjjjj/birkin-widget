@@ -24,10 +24,10 @@ enum Snapshot {
             time("dust pose x120 (unwrapping)") { for i in 0..<120 { rig.setDust(Float(i) / 120, drape: 0.1) } }
             time("rig init") { _ = BagRig() }
             time("leather change with new drape") { rig.apply(leather: Leather.all[0], texture: .swift, hardware: .gold) }
-            time("pose x120 (opening)") { for i in 0..<120 { rig.pose(open: Float(i) / 119, dropAngle: 0, lockAngle: 0, clocheAngle: 0, roll: 0) } }
-            time("pose x120 (idle)") { for _ in 0..<120 { rig.pose(open: 1, dropAngle: 0, lockAngle: 0, clocheAngle: 0, roll: 0) } }
+            time("pose x120 (opening)") { for i in 0..<120 { rig.pose(open: Float(i) / 119, lockAngle: 0, clocheAngle: 0, roll: 0) } }
+            time("pose x120 (idle)") { for _ in 0..<120 { rig.pose(open: 1, lockAngle: 0, clocheAngle: 0, roll: 0) } }
             time("render x60 1400px idle") { for _ in 0..<60 { _ = renderer.snapshot(atTime: 0, with: CGSize(width: 1400, height: 1400), antialiasingMode: .multisampling4X) } }
-            time("render x60 1400px opening") { for i in 0..<60 { rig.pose(open: Float(i) / 59, dropAngle: 0, lockAngle: 0, clocheAngle: 0, roll: 0); _ = renderer.snapshot(atTime: 0, with: CGSize(width: 1400, height: 1400), antialiasingMode: .multisampling4X) } }
+            time("render x60 1400px opening") { for i in 0..<60 { rig.pose(open: Float(i) / 59, lockAngle: 0, clocheAngle: 0, roll: 0); _ = renderer.snapshot(atTime: 0, with: CGSize(width: 1400, height: 1400), antialiasingMode: .multisampling4X) } }
             exit(0)
         }
 
@@ -122,7 +122,7 @@ enum Snapshot {
                     rig.apply(leather: leather, texture: texture, hardware: .gold)
                     rig.pivot.simdOrientation = simd_quatf(angle: roll, axis: [0, 0, 1])
                         * simd_quatf(angle: Float(BagPhysics.restYaw), axis: [0, 1, 0])
-                    rig.pose(open: 0, dropAngle: BagRig.dropTilt, lockAngle: 0, clocheAngle: 0, roll: roll)
+                    rig.pose(open: 0, lockAngle: 0, clocheAngle: 0, roll: roll)
                     rig.setDust(u, drape: drape, cordAngles: [drape, drape * 1.3], roll: roll)
                     rig.poseCharm(angle: 0, roll: roll, dust: u)
                     let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
@@ -159,7 +159,7 @@ enum Snapshot {
                 // Handles where they settle in the app as the bag opens.
                 var p = BagPhysics()
                 p.flap.x = Double(open)
-                rig.pose(open: open, dropAngle: BagRig.dropTarget(open: open), lockAngle: 0, clocheAngle: 0, roll: 0,
+                rig.pose(open: open, lockAngle: 0, clocheAngle: 0, roll: 0,
                          frontHandleTilt: Float(p.frontHandleTarget), backHandleTilt: Float(p.backHandleTarget))
                 rig.poseCharm(angle: 0, roll: 0, dust: 1)
                 if closeup {
@@ -198,13 +198,12 @@ enum Snapshot {
             }
             var p = BagPhysics()
             p.flap.x = Double(flap)
-            rig.pose(open: flap, dropAngle: BagRig.dropTarget(open: flap), lockAngle: 0, clocheAngle: 0, roll: Float(swing),
+            rig.pose(open: flap, lockAngle: 0, clocheAngle: 0, roll: Float(swing),
                      frontHandleTilt: Float(p.frontHandleTarget), backHandleTilt: Float(p.backHandleTarget),
                      full: id == "etoupe" ? 1 : 0)
             if id == "rose-sakura" { rig.pivot.simdOrientation = simd_quatf(angle: -1.45, axis: [0, 1, 0]) }
             if id == "etoupe" { rig.pivot.simdOrientation = simd_quatf(angle: -1.45, axis: [0, 1, 0]) }
-            if flap == 1 {
-                let icon = NSWorkspace.shared.icon(for: .pdf)
+            if flap == 1, let icon = NSWorkspace.shared.icon(for: .pdf).cgImage(forProposedRect: nil, context: nil, hints: nil) {
                 for (y, x) in [(Float(1.05), Float(0.02)), (0.62, -0.01)] {
                     let node = rig.makeIcon(icon)
                     node.simdPosition = [x, y, 0]

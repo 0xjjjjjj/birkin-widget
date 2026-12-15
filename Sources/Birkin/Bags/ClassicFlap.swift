@@ -19,7 +19,6 @@ import simd
 ///
 /// Opening: the bar turns, the outer flap rolls back off the top, then the
 /// inner flap follows, both coming to rest standing up behind the mouth.
-@MainActor
 final class ClassicFlap: BagDesign {
     nonisolated static let W: Float = 0.85
     nonisolated static let H: Float = 0.517
@@ -931,7 +930,6 @@ struct BodyRing {
 
 /// Like `BlendedMesh`, but through a run of shapes: each frame blends the
 /// two nearest. Only rebuilt while the weight changes (opening, closing).
-@MainActor
 final class KeyedMesh {
     /// Positions and normals of each key (texture coordinates are shared).
     private let keys: [(pos: [SIMD3<Float>], nrm: [SIMD3<Float>])]
