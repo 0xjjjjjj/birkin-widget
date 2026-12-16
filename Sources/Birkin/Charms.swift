@@ -34,6 +34,8 @@ struct CharmMount {
     var lean: Float = 0.3
 }
 
+// The picker and meshes stay in development builds until the keychains ship.
+#if DEBUG
 @MainActor
 enum CharmBuilder {
     /// The whole keychain, hanging straight down from the origin (the split ring).
@@ -894,3 +896,9 @@ extension simd_float4x4 {
         columns.3 = SIMD4(t, 1)
     }
 }
+#else
+@MainActor
+enum CharmBuilder {
+    static func make(_ charm: Charm, metal: SCNMaterial, fur: SCNMaterial) -> SCNNode? { nil }
+}
+#endif

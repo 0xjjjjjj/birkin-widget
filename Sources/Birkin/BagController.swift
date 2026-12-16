@@ -133,12 +133,13 @@ final class BagController: NSObject {
     /// A new duplicate appears beside this frame instead of mid-screen.
     private var placeBeside: NSRect?
 
-    // Resizing SceneKit's drawing surface during a style switch can stall
-    // presentation for a second. Only zooming needs to resize the window.
-    private static func panelSize(for scale: Double) -> CGSize {
-        let s = scale * BagStyle.birkin40.screenScale
+    // Keep the Metal surface stable throughout a pinch. Reallocating it
+    // while SceneKit presents a frame can block the window for a second.
+    private static let viewport: CGSize = {
+        let s = BagScale.range.upperBound * BagStyle.birkin40.screenScale
         return CGSize(width: baseSize.width * s, height: baseSize.height * s)
-    }
+    }()
+    private var pendingScale: Double?
 
     // Preserve each bag's original interaction and bounce bounds inside
     // the shared viewport, including when the window is partly offscreen.
@@ -157,7 +158,7 @@ final class BagController: NSObject {
         self.model = model
         placeBeside = beside
         rig = BagRig(style: model.style, texture: model.texture)
-        let size = Self.panelSize(for: model.scale)
+        let size = Self.viewport
         panel = BagPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -194,6 +195,8 @@ final class BagController: NSObject {
     }
 
     func show() {
+        // A wrapped bag should already be covered on its first frame.
+        apply()
         panel.orderFrontRegardless()
         wake()
         saveOrigin()
@@ -334,7 +337,6 @@ final class BagController: NSObject {
         let container = NSView(frame: panel.contentRect(forFrameRect: panel.frame))
         container.wantsLayer = true
         container.layer?.backgroundColor = .clear
-        sceneView.autoresizingMask = [.width, .height]
         container.addSubview(sceneView)
         container.addSubview(pillView)
         panel.contentView = container
@@ -375,7 +377,13 @@ final class BagController: NSObject {
             .removeDuplicates()
             .sink { [weak self] scale in
                 guard let self else { return }
-                self.resize(to: scale)
+                if self.panel.isVisible {
+                    // Trackpad events can arrive faster than the display.
+                    self.pendingScale = scale
+                    self.wake()
+                } else {
+                    self.resize(to: scale)
+                }
             }
             .store(in: &cancellables)
 
@@ -433,8 +441,8 @@ final class BagController: NSObject {
                     self.physics.dust = Spring(x: self.physics.dustTarget)
                     first = false
                 } else if !wrapped {
-                    self.physics.jiggle(1.2)
-                    self.physics.hop.v += 1.5
+                    self.physics.cordA.velocity -= 0.65
+                    self.physics.cordB.velocity += 0.8
                 }
                 DispatchQueue.main.async { self.refreshPill(flash: true) }
                 self.wake()
@@ -492,14 +500,13 @@ final class BagController: NSObject {
             let vf = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
             origin = CGPoint(x: vf.midX - newSize.width / 2, y: vf.midY - newSize.height / 2)
         }
-        let size = Self.panelSize(for: scale)
+        let size = Self.viewport
         let inset = CGPoint(x: (size.width - newSize.width) / 2, y: (size.height - newSize.height) / 2)
         physics.scale = s
         physics.origin = origin
         bagRect = NSRect(origin: inset, size: newSize)
         rig.setViewportScale(newSize.height / size.height)
-        let window = NSRect(origin: panelOrigin, size: size)
-        if panel.frame != window { panel.setFrame(window, display: false) }
+        if !panel.isVisible { panel.setFrameOrigin(panelOrigin) }
         updateBounds()
         layoutPill()
         wake()
@@ -739,6 +746,7 @@ final class BagController: NSObject {
         next.setCharm(model.charm)
         frameLog?.measure("switch apply", since: applyStart)
         rig = next
+        apply()
         sceneView.scene = next.scene
         sceneView.pointOfView = next.camera
         resize(to: model.scale)
@@ -1032,6 +1040,11 @@ final class BagController: NSObject {
         let dt = lastTimestamp == 0 ? 1.0 / 60 : min(1.0 / 20, max(1.0 / 240, now - lastTimestamp))
         lastTimestamp = now
 
+        if let scale = pendingScale {
+            pendingScale = nil
+            resize(to: scale)
+            lastAppliedAt = tickStart
+        }
         let before = physics.origin
         if physics.dragging { updateDragVelocity(now: ProcessInfo.processInfo.systemUptime) }
         physics.receiving = dropHovering || dropping
@@ -1088,7 +1101,9 @@ final class BagController: NSObject {
         let sway = sin(t * 0.8 + 1) * 0.014 * float
         let drift = sin(t * 0.37) * 0.06 * float
 
-        rig.pivot.simdPosition = BagRig.pivotBase + SIMD3(0, bob + Float(physics.hop.x) * 0.12, 0)
+        let dust = Float(physics.dust.x)
+        let lift = DustBag.lift(at: dust)
+        rig.pivot.simdPosition = BagRig.pivotBase + SIMD3(0, bob + lift + Float(physics.hop.x) * 0.12, 0)
         let roll = Float(physics.swing.angle + sway)
         rig.pivot.simdOrientation = simd_quatf(angle: roll, axis: [0, 0, 1])
             * simd_quatf(angle: Float(physics.pitch.x), axis: [1, 0, 0])
@@ -1099,7 +1114,7 @@ final class BagController: NSObject {
         rig.bag.simdScale = SIMD3(grow * (1 + squash * 0.5), grow * (1 - squash), grow * (1 + squash * 0.5)) * rig.baseScale
 
         let dustStart = CACurrentMediaTime()
-        rig.setDust(Float(physics.dust.x), drape: Float(physics.drape.x), billow: Float(physics.billow.x),
+        rig.setDust(dust, drape: Float(physics.drape.x), billow: Float(physics.billow.x),
                     cordAngles: [Float(physics.cordA.angle), Float(physics.cordB.angle)], roll: roll)
         frameLog?.measure("dust", since: dustStart)
         rig.poseCharm(angle: Float(physics.charm.angle), roll: roll, dust: Float(physics.dust.x))

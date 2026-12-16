@@ -83,6 +83,7 @@ struct StudioView: View {
                 .padding(.horizontal, 4)
                 .transition(.opacity)
             }
+            #if DEBUG
             LazyVGrid(columns: grid(Charm.allCases.count), spacing: 0) {
                 ForEach(Charm.allCases) { charm in
                     Enamel(selected: charm == model.charm) {
@@ -96,6 +97,7 @@ struct StudioView: View {
                     .help(charm.name)
                 }
             }
+            #endif
         }
     }
 
@@ -779,6 +781,7 @@ struct BagGlyph: Shape {
     }
 }
 
+#if DEBUG
 /// Tiny drawing of each keychain for the picker.
 struct CharmGlyph: View {
     let charm: Charm
@@ -862,3 +865,4 @@ struct CharmGlyph: View {
         }
     }
 }
+#endif

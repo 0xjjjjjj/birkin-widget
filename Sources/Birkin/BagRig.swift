@@ -1145,7 +1145,7 @@ final class BagRig {
         // Everything already on the bag that casts (the soft floor shadow
         // doesn't, and stays that way).
         bag.enumerateHierarchy { node, _ in if node.castsShadow { shadowCasters.append(node) } }
-        let dust = DustBag(around: bag)
+        let dust = DustBag(around: bag, printed: style.family == .birkin)
         dustBag = dust
         dust.node.enumerateHierarchy { node, _ in node.categoryBitMask = Self.hitMask }
         bag.addChildNode(dust.node)
@@ -1156,8 +1156,8 @@ final class BagRig {
     /// - drape, billow: the loose cotton's sideways lag and bounce.
     /// - cordAngles: the drawstring ends' pendulums (world angles).
     func setDust(_ u: Float, drape: Float = 0, billow: Float = 0, cordAngles: SIMD2<Float> = .zero, roll: Float = 0) {
-        clochePivot.isHidden = u < 0.7
-        lockPivot.isHidden = u < 0.7
+        clochePivot.isHidden = u < 0.36
+        lockPivot.isHidden = u < 0.36
         // The feet stand just below the cloth's seam until it has slid down
         // and pooled round them.
         for foot in feet { foot.isHidden = u < 0.15 }
@@ -1172,7 +1172,7 @@ final class BagRig {
         dustBag.node.isHidden = u > 0.995
         guard u <= 0.995 else { return }
         // Solid cotton the whole way; it only fades as it drops out of view.
-        dustBag.node.opacity = CGFloat(1 - smoothstep(0.9, 0.99, u))
+        dustBag.node.opacity = CGFloat(1 - smoothstep(0.78, 0.99, u))
         dustBag.pose(u, drape: drape, billow: billow, cordAngles: cordAngles - roll)
     }
 

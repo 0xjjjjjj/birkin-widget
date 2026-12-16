@@ -111,7 +111,11 @@ final class BagModel: ObservableObject {
         store = BagStore(id: id)
         leather = Leather.with(id: defaults.string(forKey: keys.leather))
         tint = Self.loadTint(Leather.with(id: defaults.string(forKey: keys.leather)).id, defaults, key: keys.tints)
+        #if DEBUG
         charm = Charm.with(id: defaults.string(forKey: keys.charm))
+        #else
+        charm = .none
+        #endif
         style = BagStyle.with(id: defaults.string(forKey: keys.style))
         texture = LeatherTexture(rawValue: defaults.string(forKey: keys.texture) ?? "") ?? .togo
         hardware = Hardware(rawValue: defaults.string(forKey: keys.hardware) ?? "") ?? .gold

@@ -265,9 +265,20 @@ struct BagPhysics {
             } else {
                 flap.step(to: flapTarget, k: 22, c: 9.4, dt: h)
             }
-            // Unwrapping eases in, glides, and settles without overshoot.
-            dust.step(to: dustTarget, k: 26, c: 10.2, dt: h)
-            dust.v = max(-0.95, min(0.95, dust.v))
+            // The cloth travels at a steady pull between two short eases.
+            // Brake before changing direction if the user reverses mid-pull.
+            let remaining = dustTarget - dust.x
+            let acceleration = 7.5
+            let speed = min(1.32, sqrt(2 * acceleration * abs(remaining)))
+            let goal = remaining < 0 ? -speed : speed
+            let change = acceleration * h
+            dust.v += max(-change, min(change, goal - dust.v))
+            dust.x += dust.v * h
+            // A reversal in the last few frames can carry momentum to
+            // the previous endpoint. Stop there before pulling back.
+            if dust.x <= 0 || dust.x >= 1 {
+                dust = Spring(x: min(1, max(0, dust.x)))
+            }
             // Loose cotton lags the bag's lurches and hangs with gravity as it
             // tips. It's heavy cloth: it follows slowly and settles in one
             // soft sway, with no flutter.

@@ -117,17 +117,19 @@ enum Snapshot {
             if let dust = env["BIRKIN_DUST"] {
                 let roll = Float(env["BIRKIN_ROLL"] ?? "") ?? 0
                 let drape = Float(env["BIRKIN_DRAPE"] ?? "") ?? 0
+                let rig = BagRig(style: style, texture: texture)
+                rig.apply(leather: leather, texture: texture, hardware: .gold)
+                let yaw = Float(env["BIRKIN_YAW"] ?? "") ?? Float(BagPhysics.restYaw)
+                rig.pivot.simdOrientation = simd_quatf(angle: roll, axis: [0, 0, 1])
+                    * simd_quatf(angle: yaw, axis: [0, 1, 0])
+                rig.pose(open: 0, lockAngle: 0, clocheAngle: 0, roll: roll)
+                let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
+                renderer.scene = rig.scene
+                renderer.pointOfView = rig.camera
                 for u in dust.split(separator: ",").compactMap({ Float($0) }) {
-                    let rig = BagRig(style: style, texture: texture)
-                    rig.apply(leather: leather, texture: texture, hardware: .gold)
-                    rig.pivot.simdOrientation = simd_quatf(angle: roll, axis: [0, 0, 1])
-                        * simd_quatf(angle: Float(BagPhysics.restYaw), axis: [0, 1, 0])
-                    rig.pose(open: 0, lockAngle: 0, clocheAngle: 0, roll: roll)
+                    rig.pivot.simdPosition = BagRig.pivotBase + SIMD3(0, DustBag.lift(at: u), 0)
                     rig.setDust(u, drape: drape, cordAngles: [drape, drape * 1.3], roll: roll)
                     rig.poseCharm(angle: 0, roll: roll, dust: u)
-                    let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
-                    renderer.scene = rig.scene
-                    renderer.pointOfView = rig.camera
                     // BIRKIN_SNAPSHOT_SCALE=3 renders larger, for close-ups of the cord and stitching.
                     let k = CGFloat(Double(env["BIRKIN_SNAPSHOT_SCALE"] ?? "") ?? 1)
                     let image = renderer.snapshot(atTime: 0, with: CGSize(width: 800 * k, height: 760 * k), antialiasingMode: .multisampling4X)

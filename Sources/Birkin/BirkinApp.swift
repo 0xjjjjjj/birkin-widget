@@ -31,7 +31,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = StatusItemController(model: model)
         model.updater.start()
         Textures.prewarm()
+        #if DEBUG
         CharmMeshes.prewarm(first: model.charm)
+        #endif
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

@@ -47,7 +47,7 @@ Click the bag icon in your menu bar and choose **Bring here**. If your menu bar 
 <summary><b>How do I change how it looks?</b></summary>
 <br>
 
-Double-click or right-click the bag, or click the menu bar icon. Choose the bag, size, keychain, colour, leather, hardware and stitching. Double-click a colour to adjust its hue and intensity.
+Double-click or right-click the bag, or click the menu bar icon. Choose the bag, size, colour, leather, hardware and stitching. Double-click a colour to adjust its hue and intensity.
 </details>
 
 <details>
@@ -94,7 +94,7 @@ Run the install line again. It replaces the app with a fresh copy and keeps your
 
 ## Windows (beta)
 
-A simpler version for Windows 10 and 11, without keychains or the dust bag for now.
+A simpler version for Windows 10 and 11, without the dust bag for now.
 
 1. Go to [Releases](https://github.com/isabellereks/birkin-widget/releases) and open the newest one labelled **Pre-release** and **Windows**.
 2. Download **Birkin-Setup-[version].exe** and open it.
