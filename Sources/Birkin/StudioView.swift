@@ -230,6 +230,7 @@ struct StudioView: View {
                 GlassIconButton(symbol: "location.fill", label: "Bring here") { model.onBringHere?() }
                 GlassIconButton(symbol: "tray.and.arrow.up.fill", label: "Empty bag") { model.takeOutAll() }
                     .disabled(model.items.isEmpty || model.isAdding)
+                GlassIconButton(symbol: "folder", label: "Open in Finder") { model.openBag() }
                 GlassIconButton(symbol: "bag.badge.plus", label: "Duplicate") { model.onDuplicate?() }
                 Spacer()
                 if !model.isPrimary {
