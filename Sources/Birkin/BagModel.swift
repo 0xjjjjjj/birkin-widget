@@ -52,7 +52,7 @@ final class BagModel: ObservableObject {
     /// nil for the first bag; duplicates get their own id, settings and folder.
     let id: String?
     var isPrimary: Bool { id == nil }
-    let store: BagStore
+    @Published private(set) var store: BagStore
     let updater = Updater.shared
     var onBringHere: (() -> Void)?
     var onDuplicate: (() -> Void)?
@@ -77,6 +77,7 @@ final class BagModel: ObservableObject {
         var dustBag: String { prefix + "inDustBag" }
         var origin: String { prefix + "bagOrigin" }
         var centre: String { prefix + "bagCentre" }
+        var folder: String { prefix + "folder" }
     }
     var centreKey: String { keys.centre }
     var originKey: String { keys.origin }
@@ -108,7 +109,7 @@ final class BagModel: ObservableObject {
     init(id: String? = nil) {
         self.id = id
         keys = BagKeys(prefix: id.map { "bag.\($0)." } ?? "")
-        store = BagStore(id: id)
+        store = BagStore(id: id, folder: Self.loadFolder(defaults, key: keys.folder))
         leather = Leather.with(id: defaults.string(forKey: keys.leather))
         tint = Self.loadTint(Leather.with(id: defaults.string(forKey: keys.leather)).id, defaults, key: keys.tints)
         #if DEBUG
@@ -125,6 +126,80 @@ final class BagModel: ObservableObject {
         alwaysOnTop = defaults.object(forKey: keys.onTop) as? Bool ?? false
         inDustBag = defaults.object(forKey: keys.dustBag) as? Bool ?? true
         items = store.items
+        watchFolder()
+    }
+
+    deinit { folderWatch?.cancel() }
+
+    // MARK: - Folder
+
+    /// The folder this bag was pointed at, or nil while it uses its own hidden one.
+    var customFolder: URL? { store.isCustom ? store.folder : nil }
+    nonisolated(unsafe) private var folderWatch: DispatchSourceFileSystemObject?
+
+    /// Saved as a bookmark so the bag follows its folder if it's renamed or moved.
+    private static func loadFolder(_ defaults: UserDefaults, key: String) -> URL? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        var stale = false
+        guard let url = try? URL(resolvingBookmarkData: data, options: .withoutUI, bookmarkDataIsStale: &stale),
+              (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true,
+              !url.path.contains("/.Trash/") else { return nil }
+        if stale, let fresh = try? url.bookmarkData() { defaults.set(fresh, forKey: key) }
+        return url
+    }
+
+    /// Only where the bag looks changes; nothing already in it is moved.
+    func chooseFolder() {
+        guard !isAdding else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Use Folder"
+        panel.message = "Things dropped in the bag go into this folder and stay there."
+        panel.directoryURL = customFolder
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let real = url.resolvingSymlinksInPath().path, support = BagStore.support.resolvingSymlinksInPath().path
+        guard real != support, !real.hasPrefix(support + "/"), let bookmark = try? url.bookmarkData() else {
+            NSSound.beep()
+            return
+        }
+        defaults.set(bookmark, forKey: keys.folder)
+        reopen(url)
+    }
+
+    /// Back to the bag's own hidden folder, where anything put in it earlier still is.
+    func useOwnFolder() {
+        guard !isAdding, customFolder != nil else { return }
+        defaults.removeObject(forKey: keys.folder)
+        reopen(nil)
+    }
+
+    private func reopen(_ folder: URL?) {
+        store = BagStore(id: id, folder: folder)
+        items = store.items
+        watchFolder()
+    }
+
+    /// A chosen folder can change in Finder too; keep the count in step with it.
+    private func watchFolder() {
+        folderWatch?.cancel()
+        folderWatch = nil
+        guard let folder = customFolder else { return }
+        let fd = open(folder.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.isAdding else { return }
+                self.store.reconcile()
+                self.items = self.store.items
+            }
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        folderWatch = source
     }
 
     var countLabel: String {

@@ -65,7 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Puts a duplicate away, first returning anything inside to where it came from.
     private func putAway(_ bag: BagModel) {
         guard !bag.isAdding, !bag.isPrimary, let id = bag.id, let entry = controllers[ObjectIdentifier(bag)] else { return }
-        if !bag.items.isEmpty {
+        // A chosen folder's things belong to it and stay there.
+        if !bag.items.isEmpty, bag.customFolder == nil {
             let alert = NSAlert()
             alert.messageText = "Put this bag away?"
             alert.informativeText = bag.items.count == 1

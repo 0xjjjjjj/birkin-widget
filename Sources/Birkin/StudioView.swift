@@ -225,11 +225,23 @@ struct StudioView: View {
             row("Float gently") { Toggle("", isOn: $model.idleFloat).labelsHidden() }
             row("Stay above windows") { Toggle("", isOn: $model.alwaysOnTop).labelsHidden() }
             row("Open at login") { Toggle("", isOn: $model.launchAtLogin).labelsHidden() }
+            row("Folder") {
+                Menu(model.customFolder?.lastPathComponent ?? "Default") {
+                    Button("Default") { model.useOwnFolder() }
+                    Button("Choose…") { model.chooseFolder() }
+                }
+                .fixedSize()
+                .disabled(model.isAdding)
+                .help(model.customFolder.map { ($0.path as NSString).abbreviatingWithTildeInPath }
+                      ?? "Kept inside Birkin, ready to go back where it came from")
+            }
             UpdateRow(updater: model.updater)
             HStack(spacing: 12) {
                 GlassIconButton(symbol: "location.fill", label: "Bring here") { model.onBringHere?() }
-                GlassIconButton(symbol: "tray.and.arrow.up.fill", label: "Empty bag") { model.takeOutAll() }
-                    .disabled(model.items.isEmpty || model.isAdding)
+                if model.customFolder == nil {
+                    GlassIconButton(symbol: "tray.and.arrow.up.fill", label: "Empty bag") { model.takeOutAll() }
+                        .disabled(model.items.isEmpty || model.isAdding)
+                }
                 GlassIconButton(symbol: "folder", label: "Open in Finder") { model.openBag() }
                 GlassIconButton(symbol: "bag.badge.plus", label: "Duplicate") { model.onDuplicate?() }
                 Spacer()
